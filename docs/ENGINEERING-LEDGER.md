@@ -12,12 +12,12 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M001.4a, commit `cb0c2b17005b732a0b757043905dabcd339f64c5` (pushed to `origin/main`) |
-| Active working branch | `feat/m001-4b-db-auth-rbac` (created from `main` at `cb0c2b1`) |
+| Approved baseline on `main` | M001.4b, commit `a920fd6fc0fa9238339c40401292d8ddb067054e` (pushed to `origin/main`) |
+| Active working branch | `feat/m002-2-web-bff-admin` (created from `main` at `a920fd6`) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `cb0c2b17005b732a0b757043905dabcd339f64c5` — M001.4a merged |
-| Current milestone | M001.4b — Database Migrations, Go Migrator, Auth/JWKS, RBAC & Audit Log API; implemented on branch `feat/m001-4b-db-auth-rbac` at `bdca8f9`, awaiting review |
-| Next gated implementation milestone | M001.4b review/merge, then M002.2 (Next.js BFF cookie routes & admin UI) |
+| Remote `main` | `a920fd6fc0fa9238339c40401292d8ddb067054e` — M001.4b merged |
+| Current milestone | M002.2 — Next.js BFF Auth Cookies, WS Ticket Exchange & Protected /admin Console; implemented on branch `feat/m002-2-web-bff-admin` at `971c540`, awaiting review |
+| Next gated implementation milestone | M002.2 review/merge |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -213,10 +213,11 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M001.4b — Database Migrations, Go Migrator, Auth/JWKS, RBAC & Audit Log API
 
-- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (on branch; not merged, not pushed).
+- **Status:** **APPROVED** — approval conveyed by the M002.2 directive; fast-forward merged into `main` and pushed to `origin/main`.
+- **Approval / merge evidence:** At approval time, local `main`, `origin/main`, and local `feat/m001-4b-db-auth-rbac` all pointed to `a920fd6fc0fa9238339c40401292d8ddb067054e`. `main` was fast-forwarded and pushed to `origin/main`; no PR was created.
 - **Type:** Implementation of ADR-002 and ADR-003.
 - **Branch:** `feat/m001-4b-db-auth-rbac`, started from `main` at `cb0c2b17005b732a0b757043905dabcd339f64c5`.
-- **Commit SHA:** `bdca8f9f914ce461796293d8c8fb826b0be32497` (`feat(server): add database, auth, RBAC & immutable audit log`).
+- **Commit SHA / push / merge:** `bdca8f9f914ce461796293d8c8fb826b0be32497` (`feat(server): add database, auth, RBAC & immutable audit log`) plus `a920fd6fc0fa9238339c40401292d8ddb067054e` (ledger). Merged into `main` and pushed to `origin/main`; no PR created.
 - **Scope executed (server — `apps/server`):**
   - `db/migrations/`: removed `.gitkeep`; added forward-only timestamped migrations `20261217000100_initial_schema.sql` (`profiles`, `rooms` public/unlisted, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, `private.schema_migrations`) and `20261217000200_rls_and_audit_immutability.sql` (append-only `admin_audit_logs`, mutation-rejecting triggers, RLS enabled on exposed tables, default-deny revokes for `anon`/`authenticated`).
   - `apps/server/cmd/migrate`: repo-owned Go migrator CLI (`up`, `status`, `verify`) using pgx/v5, PostgreSQL advisory lock, SHA-256 checksum verification of applied files, single-transaction-per-file execution, never runs on server boot.
@@ -236,8 +237,42 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 - **Not changed (intentional):** zero changes to `apps/web/`; root `.env.example`; `package.json`/`pnpm-lock.yaml`; no `NEXT_PUBLIC_*` server secrets; no credentials or secrets in code/docs.
 - **Dependencies added:** `github.com/jackc/pgx/v5 v5.13.0` (+ pgxpool, pgpassfile, pgservicefile, puddle) in `apps/server/go.mod`/`go.sum`; standard library `crypto/*` for JWKS/RS256/ES256.
 - **Open questions / unverified items:** migrations not yet executed against a live Supabase Postgres instance (verified logically; runner + tests present); `apps/web/` BFF cookie routes and admin UI pending M002.2; Supabase asymmetric JWT/JWKS to be verified live at deploy time.
+
+### M002.2 — Next.js BFF Auth Cookies, WS Ticket Exchange & Protected /admin Console
+
+- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (on branch; not merged, not pushed).
+- **Type:** Implementation of ADR-003 web layer.
+- **Branch:** `feat/m002-2-web-bff-admin`, started from `main` at `a920fd6fc0fa9238339c40401292d8ddb067054e`.
+- **Commit SHA:** `971c5406f1cd9858ec46b7415ca464999c18d361` (`feat(web): add BFF auth cookies, WS ticket exchange & protected admin console`).
+- **Scope executed (web — `apps/web`):**
+  - `lib/cookies.ts`: session cookie helpers — `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` in production only; never readable by browser JS.
+  - `lib/supabase/rest.ts`: fetch-based Supabase REST helpers (verify user via `/auth/v1/user`, password-grant sign-in, sign-out, profile read via PostgREST with RLS); no raw tokens returned to the browser.
+  - `lib/go-client.ts`: server-side forwarding to the Go sync server (ws→http(s) scheme conversion).
+  - `lib/admin-validation.ts`: pure validation for moderation reason (required, ≤1000 chars), room code, user ID.
+  - `app/api/auth/session/route.ts` (GET): returns safe public session state (`authenticated`, `userId`, `displayName`, `platformRole`, `status`); never raw JWTs/tokens.
+  - `app/api/auth/login/route.ts` (POST): password sign-in via Supabase, establishes HttpOnly session cookie.
+  - `app/api/auth/logout/route.ts` (POST): signs out and clears the HttpOnly cookie.
+  - `app/api/auth/ws-ticket/route.ts` (POST): proxies the authenticated session server-side to Go `POST /v1/auth/ws-ticket`; returns the 30s opaque ticket; never tokens in URLs.
+  - `app/api/admin/{overview,audit-logs,rooms/[code]/close,users/[id]/ban}/route.ts`: server-side proxies to Go `/v1/admin/*` forwarding the session access token as Bearer; Go enforces Platform Admin (401/403); mutating actions require a mandatory reason.
+  - `lib/sync-client.ts`: supports the `auth:exchange` first-frame ticket flow when authenticated (ticket sent as first WebSocket frame, never in `?token=`); preserves read-only guest listening when unauthenticated; `error:unauthenticated` surfaces an `auth_required` state without auto-reconnect.
+  - `lib/use-sync-room.ts`: fetches a WS ticket before connecting when authenticated; falls back to guest mode when unauthenticated; handles ticket re-issue on `onAuthRequired`.
+  - `app/admin/page.tsx`: protected Platform Admin console — overview metrics strip, searchable/filterable audit-log viewer, force-close room and ban user controls (mandatory reason + confirmation step); honest 401/403 access-denied states for Guest/non-admin; no fake data.
+  - `app/login/page.tsx`: minimal sign-in form (email/password) posting to `/api/auth/login`.
+  - `lib/sync-protocol.ts`: added `auth:exchange` (client→server) and `error:unauthenticated` (server→client) message types.
+  - No new web runtime dependencies (remains consistent with M002.1's no-new-deps principle).
+- **Verification evidence (run from `apps/web`):**
+  - `gofmt`/`go vet`: N/A (no Go changes).
+  - `pnpm test` → exit `0`; 42 tests pass, 0 fail (env, NTP, playback, room-code, sync-protocol, sync-client, cookies, admin-validation, YouTube).
+  - `pnpm lint` → exit `0` (0 errors).
+  - `pnpm exec tsc --noEmit` → exit `0`.
+  - `pnpm build` → exit `0` (static + prerendered + dynamic routes including `/admin`, `/login`, `/api/*`).
+  - `pnpm audit --audit-level moderate` → `No known vulnerabilities found` (exit `0`).
+  - Staged secret-pattern scan → `0` matches; `db/migrations/` changes → `0`; `.env*` files staged → `0`; binaries staged → `0`.
+- **Not changed (intentional):** zero changes to `apps/server/` or `db/migrations/`; root `.env.example`; `go.mod`/`go.sum`; `pnpm-lock.yaml`; no `NEXT_PUBLIC_*` server secrets; no credentials or secrets in code/docs.
+- **Dependencies added:** none (no new web runtime dependencies).
+- **Open questions / unverified items:** live Supabase Auth login flow pending deployed project keys and `NEXT_PUBLIC_SUPABASE_URL`/`NEXT_PUBLIC_SUPABASE_ANON_KEY` configuration; server-side `auth:exchange` hub handling in `apps/server` is not yet implemented (client sends `auth:exchange`; current server responds with anonymous `session:ready`, preserving guest mode); live Supabase Postgres migrations not yet executed.
 - **Commit SHA / push:** Not embeddable here; recorded in this commit. Feature branch remains local pending review; **not merged into `main`; not pushed**.
-- **Next gate:** Independent review of M001.4b, then explicit merge/push authorization; M002.2 web BFF follows.
+- **Next gate:** Independent review of M002.2, then explicit merge/push authorization.
 
 ## 5. Open Risks and Follow-Ups
 
@@ -322,6 +357,18 @@ pnpm lint
 pnpm exec tsc --noEmit
 pnpm build
 pnpm audit --audit-level moderate
+```
+
+Run from `C:\dev\marove\apps\web` for M002.2 (branch `feat/m002-2-web-bff-admin`):
+
+```powershell
+pnpm test
+pnpm lint
+pnpm exec tsc --noEmit
+pnpm build
+pnpm audit --audit-level moderate
+# Secret-pattern scan over staged diff must return 0 matches; confirm apps/web/ only:
+git diff --cached --name-only | Where-Object { $_ -like 'apps/web/*' }
 ```
 
 Run from `C:\dev\marove` for the M002.1 live two-terminal check (temporary `apps/web/.env.local` is git-ignored; remove after testing):
