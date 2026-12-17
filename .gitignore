@@ -1,0 +1,120 @@
+# =============================================================================
+# MAROVE .gitignore
+# Secret hygiene first: never commit live credentials or local state.
+# Non-secret templates are re-allowed only through the explicit negations below.
+# =============================================================================
+
+# --- Environment files and local secrets ---
+.env
+.env.*
+**/.env
+**/.env.*
+.envrc
+.direnv/
+secrets/
+**/secrets/
+.secrets/
+**/.secrets/
+credentials/
+**/credentials/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ppk
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+.netrc
+_netrc
+.npmrc
+.pypirc
+.docker/config.json
+service-account*.json
+service_account*.json
+credentials*.json
+client_secret*.json
+token*.json
+*.secret
+*.secrets
+
+# --- Allowed non-secret templates (must contain placeholders or empty values) ---
+# Patterns without a slash apply at every depth in the repository.
+!*.example
+!.env.*.example
+!.env.example
+
+# --- JavaScript / Next.js / pnpm ---
+node_modules/
+**/node_modules/
+.pnpm-store/
+.next/
+**/.next/
+out/
+**/out/
+dist/
+**/dist/
+build/
+**/build/
+coverage/
+**/coverage/
+.turbo/
+**/.turbo/
+.vercel/
+**/.vercel/
+*.tsbuildinfo
+
+# --- Go binaries and test artifacts ---
+bin/
+**/bin/
+apps/server/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# --- Local Supabase / database state ---
+.supabase/
+**/.supabase/
+supabase/.temp/
+supabase/.branches/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# --- Logs and runtime artifacts ---
+*.log
+logs/
+**/logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.pid
+*.pid.lock
+*.tmp
+*.temp
+tmp/
+temp/
+
+# --- OS and editor files ---
+.DS_Store
+**/.DS_Store
+[Tt]humbs.db
+**/[Tt]humbs.db
+[Dd]esktop.ini
+**/[Dd]esktop.ini
+.idea/
+**/.idea/
+.vscode/
+**/.vscode/
+*.swp
+*.swo
+*~
