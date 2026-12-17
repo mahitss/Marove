@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-17 (M001.3)
+- **Last updated:** 2026-12-17 (M002.1)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA (`1228ae7…`) is recorded below after approval/merge. The M001.3 commit SHA is recorded in the M001.3 completion report and can be appended in the next documentation update.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA (`1228ae7…`) and M001.3 commit SHA (`9377f12…`) are recorded below after approval/merge. The M002.1 commit SHA is recorded in the M002.1 completion report and can be appended in the next documentation update.
 
 ## 1. Current Repository State
 
@@ -12,11 +12,11 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M001.2, commit `1228ae79370b3f91add623bd90d4e8b0e94b08bd` (pushed to `origin/main`) |
-| Active working branch | `feat/m001-3-go-sync-hub` (created from `main` at `1228ae7`) |
+| Approved baseline on `main` | M001.3, commit `9377f12c263376758c4c650c0ddc840fa44bed0a` (pushed to `origin/main`) |
+| Active working branch | `feat/m002-1-web-sync-room` (created from `main` at `9377f12`) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `1228ae79370b3f91add623bd90d4e8b0e94b08bd` — unchanged by M001.3 |
-| Current milestone | M001.3 — Go sync server foundation; implemented locally, awaiting independent review |
+| Remote `main` | `9377f12c263376758c4c650c0ddc840fa44bed0a` — unchanged by M002.1 |
+| Current milestone | M002.1 — Web sync client, live room UI, YouTube player; implemented locally, awaiting independent review |
 | Next gated implementation milestone | M001.4 — database schema, migrations, and RLS (blocked on database tooling/driver decisions; see R-006) |
 | License | Omitted pending separate Product Owner decision |
 
@@ -50,7 +50,8 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | D-007 | Stack: Next.js 16.5.2 + pnpm 12.18.0 on Vercel Hobby; Go 1.27.5 + `net/http` + `github.com/coder/websocket` v1.8.16 on Render Free; Supabase Free PostgreSQL in `db/migrations`; YouTube IFrame Player API client-side. | Approved — recorded in ADR-001 |
 | D-008 | Security baseline: pre-upgrade exact Origin middleware + exact `OriginPatterns`; server-side RBAC; `.gitignore` first; public-repo secret rule; RLS defense-in-depth; immutable admin audit logging. | Approved — documented in THREAT-MODEL; Origin controls implemented and tested in M001.3; RBAC/RLS/audit controls remain for later gates |
 | D-009 | M001.2 web foundation: Next.js 16.5.2 App Router under `apps/web` with self-contained pnpm 12.18.0 lockfile; Tailwind CSS v4 + shadcn/ui (`base-nova`, neutral tokens) restyled to a light-only `#ffffff` theme; static landing shell with honest offline status and static `/health` route; `poweredByHeader: false` plus baseline response headers. No backend, auth, YouTube, WebSocket client, or `/admin` code. | **APPROVED** — merged into `main` at `1228ae79370b3f91add623bd90d4e8b0e94b08bd`, pushed to `origin/main` |
-| D-010 | M001.3 Go sync server foundation: standalone `apps/server` module on `feat/m001-3-go-sync-hub` using Go 1.27.5 and only `github.com/coder/websocket` v1.8.16 beyond the standard library; fail-closed `APP_ENV`/`PORT`/`ALLOWED_ORIGINS` config; exact pre-upgrade Origin middleware + exact `OriginPatterns` defense-in-depth with `InsecureSkipVerify: false`; minimal `GET /healthz`; Origin-protected `GET /ws`; `time:ping`/`time:pong`; on-demand rooms with first-joiner temporary host; host-only `playback:control` → scheduled `playback:sync`; bounded queues, strict read limit, empty-room cleanup, and SIGINT/SIGTERM graceful shutdown. No changes to `apps/web/` or `db/migrations/`; no compiled binaries committed. | Implemented on `feat/m001-3-go-sync-hub` — awaiting independent review |
+| D-010 | M001.3 Go sync server foundation: standalone `apps/server` module on `feat/m001-3-go-sync-hub` using Go 1.27.5 and only `github.com/coder/websocket` v1.8.16 beyond the standard library; fail-closed `APP_ENV`/`PORT`/`ALLOWED_ORIGINS` config; exact pre-upgrade Origin middleware + exact `OriginPatterns` defense-in-depth with `InsecureSkipVerify: false`; minimal `GET /healthz`; Origin-protected `GET /ws`; `time:ping`/`time:pong`; on-demand rooms with first-joiner temporary host; host-only `playback:control` → scheduled `playback:sync`; bounded queues, strict read limit, empty-room cleanup, and SIGINT/SIGTERM graceful shutdown. No changes to `apps/web/` or `db/migrations/`; no compiled binaries committed. | **APPROVED** — merged into `main` at `9377f12c263376758c4c650c0ddc840fa44bed0a`, pushed to `origin/main` |
+| D-011 | M002.1 web sync room: typed native-WebSocket sync client mirrored to the Go protocol with three `time:ping` NTP probes per connect, lowest-RTT clock offset selection, bounded exponential-backoff reconnect, and clean `socket.close()` teardown; strict 11-character `[A-Za-z0-9_-]{11}` YouTube ID validation; official YouTube IFrame Player wrapper with scheduled playback and ~3s / >250ms drift correction; pure-white `/` (honest Create Room, Join with Code, live `GET /healthz` status) and `/room/[code]` two-column room UI with host/listener role derived only from server `sessionId === roomState.hostId`; minimal additive server changes only: optional validated `videoId` on playback protocol messages (host selects YouTube video) and exact-allowlisted-Origin CORS headers on public `/healthz`. No `db/migrations/` changes, no auth/persistence/RBAC, no new web dependencies, no CSP yet. | Implemented on `feat/m002-1-web-sync-room` — awaiting independent review |
 
 ## 4. Milestone Log
 
@@ -109,7 +110,8 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M001.3 — Go Sync Server Foundation
 
-- **Status:** `IMPLEMENTED` / locally `VERIFIED` — **AWAITING INDEPENDENT REVIEW** (not merged, not pushed).
+- **Status:** **APPROVED** — approval recorded in the M002.1 directive; fast-forward merged into `main` and pushed to `origin/main`.
+- **Approval / merge evidence:** At approval time, local `main`, `origin/main`, and local `feat/m001-3-go-sync-hub` all pointed to `9377f12c263376758c4c650c0ddc840fa44bed0a` (`feat(server): implement Go sync server foundation`). `main` was pushed to `origin/main`; the feature branch was left in place. No changes were made to the M001.3 tree during the merge.
 - **Branch:** `feat/m001-3-go-sync-hub`, started from `main` at `1228ae79370b3f91add623bd90d4e8b0e94b08bd`.
 - **Go toolchain note:** `apps/server/go.mod` declares `go 1.27.5`. Inside `apps/server`, `go version` reports `go version go1.27.5 windows/amd64` and `go env GOVERSION` reports `go1.27.5` because `GOTOOLCHAIN=auto` automatically fetches the official Go 1.27.5 toolchain into the user module cache (`GOROOT` under `C:\Users\pc\go\pkg\mod\golang.org\toolchain@v0.0.1-go1.27.5.windows-amd64`). The system-wide `go version` outside the module remains `go1.27.0 windows/amd64`; no admin/system-level Go upgrade was performed. See R-001.
 - **Scope executed:**
@@ -142,8 +144,57 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - `OriginPatterns` exact and `InsecureSkipVerify == false`: `TestAcceptOptionsUseExactOriginPatternsWithoutInsecureSkipVerify`.
   - Graceful shutdown via `run(ctx, logger)`: `cmd/marove` `TestRunServesAndShutsDownGracefully` (live `/healthz`, WebSocket `session:ready`, context cancellation, bounded completion, active WebSocket closed).
 - **Not changed (intentional):** `apps/web/`, `db/migrations/`, root `.env.example`; no database/persistence, authentication/session provider, full RBAC, YouTube player, browser WebSocket client, rate limiting, deployment, or compiled binaries.
-- **Commit SHA / push:** Not embeddable here; recorded in the M001.3 completion report. Feature branch remains local pending independent review; **not merged into `main`; not pushed**.
-- **Next gate:** Independent review of M001.3, then explicit merge/push authorization. M001.4 requires the database tooling/driver decision (R-006) and migration workflow.
+- **Commit SHA / push / merge:** `9377f12c263376758c4c650c0ddc840fa44bed0a` (`feat(server): implement Go sync server foundation`). Fast-forward merged into `main` and pushed to `origin/main` as recorded above; **not merged by M002.1**.
+- **Next gate:** M002.1 implementation (recorded below). M001.4 requires the database tooling/driver decision (R-006) and migration workflow.
+
+### M002.1 — Web Sync Client, Live Room UI & YouTube Player
+
+- **Status:** `IMPLEMENTED` / locally `VERIFIED` — **AWAITING INDEPENDENT REVIEW** (not merged, not pushed).
+- **Branch:** `feat/m002-1-web-sync-room`, started from `main` at `9377f12c263376758c4c650c0ddc840fa44bed0a`.
+- **Scope executed (web — `apps/web`):**
+  - `lib/env.ts`: validates `NEXT_PUBLIC_SYNC_URL` as `ws://`/`wss://` (rejects credentials, queries, fragments, malformed values) and derives the `GET /healthz` URL for the honest home status; unset/invalid URL fails gracefully in the UI with no connection attempt.
+  - `lib/sync-protocol.ts`: typed mirror of `apps/server/internal/hub/protocol.go`; runtime parser drops unknown/malformed frames and validates optional `videoId` against the strict 11-character YouTube pattern; bounded exponential backoff helper (`500 → 1000 → 2000 → 4000 → 8000 ms`, max 5 attempts).
+  - `lib/sync-client.ts`: native WebSocket client that waits for `session:ready`, sends `room:join`, runs 3 `time:ping` probes on every (re)connect, selects the lowest-RTT clock sample, reconnects with bounded exponential backoff, exposes `sendControl`, and tears down cleanly with `socket.close()` + timer cleanup.
+  - `lib/ntp.ts` / `lib/playback.ts`: pure clock math (`offsetMs = serverTime - localTime`, RTT, best-sample selection, server/local conversion) and playback math (expected position, drift flag above 250ms, 3s drift-check interval).
+  - `lib/youtube.ts`: strict `^[A-Za-z0-9_-]{11}$` validation plus extraction from supported YouTube URL forms (`watch`, `youtu.be`, `shorts`, `embed`, `live`, `music`, `nocookie`) and raw IDs; rejects non-YouTube hosts, credentials, duplicate/missing `v`, control characters, and injection-like inputs.
+  - `components/youtube-player.tsx`: lazily loads the official YouTube IFrame API script; cues/seeks/plays/pauses against the authoritative room snapshot scheduled with `startAtServerTs` + calibrated clock offset; re-checks drift every ~3s and calls `seekTo(expected, true)` when drift exceeds 250ms; preserves local playing state on `seek`; surfaces an autoplay activation button when the browser blocks playback. Only validated 11-character IDs are passed to the player; raw user URLs are never rendered in an iframe.
+  - `lib/use-sync-room.ts`: React adapter around `SyncClient`; creates one client per room and destroys it on unmount/room change; resets `sessionId`/room snapshot on disconnect; applies both `room:state` and `playback:sync` to the playback snapshot; keeps host role strictly derived from live `sessionId === roomState.hostId`.
+  - `app/page.tsx` + `components/home-actions.tsx`: pure-white honest home with Create Room (valid generated code → navigate), Join with Code (normalized/validated room code → navigate), and live `GET /healthz` status with Re-check button; zero fake room lists, counts, or controls.
+  - `app/room/[code]/page.tsx` (Suspense + async params for `cacheComponents`) + `room-client.tsx`: two-column white room UI with YouTube player, telemetry badge (`Synced · Nms RTT`), Host/Listener badge, host-only Play/Pause/Seek and YouTube URL loader, disabled listener controls with honest explanation, participant list, connection state, server error display, and Reconnect now after automatic attempts stop. Invalid room codes show a clear invalid-link state and make no connection attempt.
+  - Updated `app/layout.tsx` metadata, `app/health/page.tsx` static wording, `tsconfig.json` (`allowImportingTsExtensions` for Node test imports), and `package.json` `test` script. No new runtime dependencies.
+  - Unit tests added under `apps/web/lib/`: `env.test.ts`, `ntp.test.ts`, `playback.test.ts`, `room-code.test.ts`, `sync-protocol.test.ts`, `youtube.test.ts`.
+- **Scope executed (server — minimal, necessary, additive, documented):**
+  - `apps/server/internal/hub/protocol.go`: optional `videoId` JSON field (`omitempty`) on incoming `playback:control`, `PlaybackState`, and `PlaybackSyncMessage`.
+  - `apps/server/internal/hub/hub.go`: validates exact 11-character video IDs (`invalid_video_id`), stores the room's active validated video ID, preserves it when subsequent controls omit `videoId`, and broadcasts it in `playback:sync`. Without this additive field the protocol had no way for a host to select a YouTube video for listeners.
+  - `apps/server/internal/server/server.go`: public `/healthz` echoes `Access-Control-Allow-Origin` + `Vary: Origin` only when the request carries exactly one exact-allowlisted `Origin`, so the browser home page can read health directly without a proxy or wildcard. WebSocket Origin protection is unchanged.
+  - Server tests added: `TestHostPlaybackControlSharesVideoID` (hub) and `TestHealthzEchoesOnlyAllowlistedOriginsForCORS` (server).
+- **Verification evidence (run from `apps/web`):**
+  - `pnpm test` → exit `0`; 23 tests passed, 0 failed (env, NTP math, playback/drift math, room codes, protocol parser/backoff, YouTube extraction/rejection).
+  - `pnpm lint` → exit `0`.
+  - `pnpm exec tsc --noEmit` → exit `0`.
+  - `pnpm build` → exit `0`; routes `/`, `/_not-found`, `/health`, `/icon.svg` static and `/room/[code]` partial prerender.
+  - `pnpm audit --audit-level moderate` → `No known vulnerabilities found` (exit `0`).
+- **Verification evidence (run from `apps/server`):**
+  - `gofmt -l .` → no output (exit `0`); `go vet ./...` → exit `0`.
+  - `go test -count=1 ./...` → exit `0`; 35 top-level tests and 172 subtests passed, 0 failed; all 5 packages `ok`.
+  - `$env:PATH = 'C:\Users\pc\w64devkit\w64devkit\bin;' + $env:PATH; $env:CGO_ENABLED='1'; go test -race -count=1 ./...` → exit `0`; all 5 packages `ok`, no data races.
+- **Live two-tab integration evidence (Go server `APP_ENV=development ALLOWED_ORIGINS=http://localhost:3000` + Next production `pnpm build && pnpm start` with temporary `NEXT_PUBLIC_SYNC_URL=ws://localhost:8080/ws`):**
+  - `GET /healthz` with `Origin: http://localhost:3000` → `200`, `{"status":"ok"}`, `Access-Control-Allow-Origin: http://localhost:3000`, `Vary: Origin`; non-allowlisted origin received no ACAO header.
+  - Home page showed `Sync server reachable`; Create Room navigated to `/room/2A7Q-3X82`; host tab showed `Synced · 9ms RTT`, `Host`, 1 participant, and disabled Play until a video loaded.
+  - Join with Code flow normalized and navigated to `/room/JOIN-ABC`; `/room/bad%20code!` rendered the invalid-room state without connecting.
+  - Second tab joining `/room/2A7Q-3X82` showed `Synced · 12ms RTT`, `Listener`, read-only labels, all transport/loader controls disabled, and 2 participants; both tabs listed participants with `You`/`Host` markers.
+  - Host loaded `https://www.youtube.com/watch?v=dQw4w9WgXcQ`; both tabs updated to `Video: dQw4w9WgXcQ` / `pause at 0.0s`. The YouTube IFrame Player API loaded and created the cross-origin iframe; no console errors were reported.
+  - Host Play → listener updated to `play at`; host Seek 42.5 → listener updated to `seek at 42.5s`; host Pause → both tabs updated to `pause at 0.3s` (position read from the live player).
+  - Closing the listener tab returned host count to 1. With a new listener joined, closing the host tab promoted the remaining listener to `Host` (controls enabled, video state preserved). Closing the last tab and reopening the code yielded a fresh room (`Host`, 1 participant, no video, `pause at 0.0s`), confirming empty-room cleanup.
+  - Temporary `apps/web/.env.local` was git-ignored and removed after the test; no environment files or secrets are committed.
+- **Required security test coverage:**
+  - Host/listener UI role derives only from live server-assigned `session:ready.clientId` matching `room:state.hostId`; URL parameters and client flags never set role. Disconnect clears `sessionId` and room snapshot until fresh server state arrives.
+  - Listener controls are disabled with honest labels; server remains authoritative and rejects non-host `playback:control` with `error:forbidden` (Go tests).
+  - Raw URLs are never placed in the iframe; only strict 11-character IDs validated on both client and server reach the player/protocol. YouTube API script is loaded client-side from the official `https://www.youtube.com/iframe_api` origin.
+  - `NEXT_PUBLIC_SYNC_URL` carries only the public sync endpoint; no server secrets use `NEXT_PUBLIC_*`; `poweredByHeader: false` and baseline headers unchanged; no CSP yet (R-013).
+- **Not changed (intentional):** `db/migrations/`, root `.env.example`, auth/persistence/RBAC, deployment configs; no new web runtime dependencies; no compiled binaries committed.
+- **Commit SHA / push:** Not embeddable here; recorded in the M002.1 completion report. Feature branch remains local pending independent review; **not merged into `main`; not pushed**.
+- **Next gate:** Independent review of M002.1, then explicit merge/push authorization. M001.4 requires the database tooling/driver decision (R-006).
 
 ## 5. Open Risks and Follow-Ups
 
@@ -151,7 +202,7 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 |---|---|---|---|---|
 | R-001 | Global Go install is `1.27.0`; approved server toolchain is `1.27.5`. | Medium | System-wide upgrade requires admin/approval; module commands already resolve Go 1.27.5 automatically. | **Mitigated in-module for M001.3** (`go.mod` `go 1.27.5` + `GOTOOLCHAIN=auto`); system-wide upgrade pending |
 | R-002 | OneDrive workspace sync conflicts and `.git`/build locking risk. | Medium | Relocated to `C:\dev\marove`; original OneDrive folder untouched. | Closed for now |
-| R-003 | YouTube IFrame API embedding restrictions, autoplay policies, third-party availability, and quota/terms limits. | Medium | PRD/threat model; refine during audio/web integration gate. | Open |
+| R-003 | YouTube IFrame API embedding restrictions, autoplay policies, third-party availability, and quota/terms limits. | Medium | PRD/threat model; refine during audio/web integration gate. | Open — M002.1 surfaces embed errors and an activation button for blocked autoplay; deployed browser/device matrix still pending |
 | R-004 | `coder/websocket` v1.8.16 allows missing Origin and same-Host automatically. | High | Pre-upgrade exact Origin middleware + exact `OriginPatterns`; tests required. | Closed in M001.3 — enforced in `internal/security` + `internal/server` with `InsecureSkipVerify: false` and covered by tests |
 | R-005 | Free-tier limits/restarts (Render Free, Supabase Free, Vercel Hobby); no uptime SLA. | Medium | Reconnect/snapshot design; re-verify quotas at deploy time. | Open |
 | R-006 | `db/migrations` differs from Supabase CLI default; Supabase CLI and `psql` not installed; Go DB driver undecided. | Medium | Follow-up ADR before M001.4. | Open — blocks M001.4 |
@@ -161,16 +212,17 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | R-010 | Web supporting package pins were not locked. | Low | Locked in `apps/web/pnpm-lock.yaml` during M001.2; review exact pins in D-009/M001.2 entry. | Closed in M001.2 |
 | R-011 | Platform Admin audit storage/retention not yet designed. | Medium | Admin audit ADR before admin features. | Open |
 | R-012 | ESLint 10.17.0 is outside peer dependency ranges declared by `eslint-plugin-import@2.32.0`, `eslint-plugin-jsx-a11y@6.10.2`, and `eslint-plugin-react@7.37.5`; `pnpm peers check` reports warnings. ESLint 9 is deprecated upstream. | Low | Monitor upstream releases; lint verified passing on current code; revisit dependency versions when plugins support ESLint 10. | Open — accepted for M001.2 |
-| R-013 | No Content Security Policy (CSP) yet; only baseline response headers are configured. | Medium | Add a reviewed CSP (including YouTube IFrame requirements where needed) before production release. | Open — later security gate |
-| R-014 | Web foundation is not deployed to Vercel and has no automated unit/E2E/a11y test suite yet; verification is lint, typecheck, build, and local static smoke checks only. | Medium | Deploy only with authorization; add tests as features are implemented. | Open |
-| R-015 | Sync hub state is ephemeral in-memory; restart loses rooms/playback. Host authority is a temporary connection-bound first-joiner role with automatic promotion, not authenticated or durable ownership. | Medium | Persistence/auth/room ownership milestones; reconnect snapshot design. | Open — accepted for M001.3 |
+| R-013 | No Content Security Policy (CSP) yet; only baseline response headers are configured. | Medium | Add a reviewed CSP (including YouTube IFrame requirements where needed) before production release. | Open — M002.1 keeps baseline headers only; CSP deferred to a later security gate |
+| R-014 | Web app is not deployed to Vercel and has no automated E2E/a11y browser test suite. Automated unit tests cover pure client env/clock/playback/room-code/protocol/YouTube parsing (23 tests in M002.1); live two-tab sync was verified manually against the local Go server. | Medium | Deploy only with authorization; expand automated browser coverage in a later gate. | Open |
+| R-015 | Sync hub state is ephemeral in-memory; restart loses rooms/playback. Host authority is a temporary connection-bound first-joiner role with automatic promotion, not authenticated or durable ownership. M002.1 UI follows this: a reconnecting former host receives a new `clientId` and appears as a listener until the server promotes them. | Medium | Persistence/auth/room ownership milestones; reconnect snapshot design. | Open — accepted for M001.3/M002.1 |
 | R-016 | Sync server has no per-IP/session connection or message rate limits, room member cap, or application ping/pong keepalive yet; current protections are a 4 KiB read limit, bounded send queue (32), 5s write timeout, and room-ID validation. | Medium | Rate limiting/hardening gate (THREAT-MODEL §6.5) before production. | Open |
 | R-017 | Sync server is not deployed to Render and has not been load-tested; verification is local unit/integration tests plus a local binary smoke test. | Medium | Deployment/load-test gate with explicit authorization. | Open |
 | R-018 | Race-detector tests on the bootstrap Windows host need `CGO_ENABLED=1` and a GCC with `cc1`; the default `.cargo\bin\gcc.exe` shim fails, so w64devkit GCC 16.2.0 must be prepended to `PATH`. | Low | Developer environment note; no runtime impact. | Documented |
+| R-019 | M002.1 added an optional `videoId` field to the playback protocol so hosts can select YouTube videos; server support is additive and validated, but video selection remains ephemeral with in-memory room state and older clients would ignore the field. | Low | Persistence milestone or protocol versioning when long-lived rooms are added. | Open — accepted for M002.1 |
 
 ## 6. Verification Commands
 
-Run from `C:\dev\marove\apps\server` for M001.3 (branch `feat/m001-3-go-sync-hub`):
+Run from `C:\dev\marove\apps\server` for server verification (M001.3, extended in M002.1 on `feat/m002-1-web-sync-room`):
 
 ```powershell
 # Required on the bootstrap host so -race can find a working GCC/cc1.
@@ -185,6 +237,30 @@ go test -v -race -count=1 ./...
 go build -o marove.exe ./cmd/marove
 git check-ignore -v marove.exe
 Remove-Item .\marove.exe
+```
+
+Run from `C:\dev\marove\apps\web` for M002.1 (branch `feat/m002-1-web-sync-room`):
+
+```powershell
+pnpm test
+pnpm lint
+pnpm exec tsc --noEmit
+pnpm build
+pnpm audit --audit-level moderate
+```
+
+Run from `C:\dev\marove` for the M002.1 live two-terminal check (temporary `apps/web/.env.local` is git-ignored; remove after testing):
+
+```powershell
+# Terminal 1 (from apps/server)
+$env:APP_ENV = 'development'; $env:ALLOWED_ORIGINS = 'http://localhost:3000'; $env:PORT = '8080'
+go run ./cmd/marove
+
+# Terminal 2 (from apps/web)
+Set-Content .env.local 'NEXT_PUBLIC_SYNC_URL=ws://localhost:8080/ws'
+pnpm build
+pnpm start
+# Open http://localhost:3000 in two tabs, Create Room, join the code from the second tab.
 ```
 
 Run from `C:\dev\marove` for M001.2 (historical branch `feat/m001-2-web-scaffold`; merged into `main` at `1228ae7`):

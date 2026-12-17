@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     template: "%s · MAROVE",
   },
   description:
-    "MAROVE is a real-time synchronized social listening web app. The M001.2 web foundation is live; the sync engine is not connected yet.",
+    "MAROVE is a real-time synchronized social listening web app. Create a room, share the code, and keep YouTube playback in sync with the Go sync server.",
   applicationName: "MAROVE",
 };
 

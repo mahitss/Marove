@@ -1,0 +1,269 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useState, type FormEvent } from "react";
+import { Button } from "@/components/ui/button";
+import { getSyncEnv } from "@/lib/env";
+import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "@/lib/room-code";
+
+const HEALTH_TIMEOUT_MS = 5000;
+
+type HealthState =
+  | { status: "checking" }
+  | { status: "reachable"; latencyMs: number }
+  | { status: "unreachable"; detail: string }
+  | { status: "unconfigured"; detail: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function HomeActions() {
+  const router = useRouter();
+  const [joinCode, setJoinCode] = useState("");
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [health, setHealth] = useState<HealthState>({ status: "checking" });
+  const [refreshCount, setRefreshCount] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const env = getSyncEnv();
+
+    if (!env.ok) {
+      // Resolve outside the synchronous effect body so React does not warn
+      // about cascading renders; the UI shows "Checking…" for one tick.
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setHealth({ status: "unconfigured", detail: env.reason });
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const startedAt = performance.now();
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+    }, HEALTH_TIMEOUT_MS);
+
+    fetch(env.healthUrl, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Health check returned HTTP ${response.status}.`);
+        }
+        const payload: unknown = await response.json();
+        if (!isRecord(payload) || payload.status !== "ok") {
+          throw new Error("Health check returned an unexpected response.");
+        }
+        if (!cancelled) {
+          setHealth({
+            status: "reachable",
+            latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        const detail =
+          error instanceof DOMException && error.name === "AbortError"
+            ? "The health check timed out."
+            : error instanceof Error
+              ? error.message
+              : "The sync server could not be reached.";
+        setHealth({ status: "unreachable", detail });
+      })
+      .finally(() => {
+        window.clearTimeout(timeout);
+      });
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [refreshCount]);
+
+  function handleCreateRoom() {
+    const code = generateRoomCode();
+    router.push(`/room/${code}`);
+  }
+
+  function handleRecheck() {
+    const env = getSyncEnv();
+    setHealth(
+      env.ok
+        ? { status: "checking" }
+        : { status: "unconfigured", detail: env.reason },
+    );
+    setRefreshCount((count) => count + 1);
+  }
+
+  function handleJoinRoom(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const normalized = normalizeRoomCode(joinCode);
+    if (!isValidRoomCode(normalized)) {
+      setJoinError(
+        "Enter a valid room code: letters, digits, hyphens, or underscores (maximum 64 characters).",
+      );
+      return;
+    }
+    setJoinError(null);
+    router.push(`/room/${normalized}`);
+  }
+
+  const dotClass =
+    health.status === "reachable"
+      ? "bg-emerald-600"
+      : health.status === "checking"
+        ? "bg-amber-500"
+        : "bg-red-600";
+
+  const statusLine =
+    health.status === "checking"
+      ? "Checking sync server…"
+      : health.status === "reachable"
+        ? `Sync server reachable · ${health.latencyMs} ms`
+        : health.status === "unreachable"
+          ? "Sync server unreachable"
+          : "Sync server not configured";
+
+  const statusDetail =
+    health.status === "checking"
+      ? "Waiting for GET /healthz to respond."
+      : health.status === "reachable"
+        ? 'GET /healthz returned {"status":"ok"}.'
+        : health.status === "unreachable"
+          ? `${health.detail} Start the Go sync server and confirm NEXT_PUBLIC_SYNC_URL points at it.`
+          : health.detail;
+
+  return (
+    <div className="mt-10 max-w-3xl space-y-5">
+      <div
+        role="status"
+        aria-live="polite"
+        data-health-status={health.status}
+        className="flex flex-col gap-3 rounded-2xl border border-neutral-200 bg-neutral-50 p-4 sm:flex-row sm:items-start sm:justify-between"
+      >
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            aria-hidden="true"
+            className={`mt-2 size-2 shrink-0 rounded-full ${dotClass}`}
+          />
+          <div className="min-w-0">
+            <p className="text-sm font-medium leading-6 text-neutral-900">
+              {statusLine}
+            </p>
+            <p className="mt-0.5 break-words text-xs leading-5 text-neutral-500">
+              {statusDetail}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleRecheck}
+          disabled={health.status === "checking"}
+          className="w-fit shrink-0 rounded-full px-3 py-1 text-xs font-semibold text-neutral-700 underline decoration-neutral-300 underline-offset-4 transition-colors hover:text-neutral-950 hover:decoration-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950 disabled:cursor-not-allowed disabled:text-neutral-400 disabled:no-underline"
+        >
+          {health.status === "checking" ? "Checking…" : "Re-check"}
+        </button>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section
+          aria-labelledby="create-room-heading"
+          className="rounded-2xl border border-neutral-200 bg-white p-6 sm:p-7"
+        >
+          <h2
+            id="create-room-heading"
+            className="text-base font-semibold text-neutral-950"
+          >
+            Start a listening room
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-neutral-600">
+            Generate a room code and become the room host. Share the code so
+            listeners can join your synchronized session.
+          </p>
+          <div className="mt-5">
+            <Button
+              type="button"
+              onClick={handleCreateRoom}
+              className="h-11 rounded-full px-5 text-sm font-semibold"
+            >
+              Create Room
+            </Button>
+          </div>
+        </section>
+
+        <section
+          aria-labelledby="join-room-heading"
+          className="rounded-2xl border border-neutral-200 bg-white p-6 sm:p-7"
+        >
+          <h2
+            id="join-room-heading"
+            className="text-base font-semibold text-neutral-950"
+          >
+            Join with a code
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-neutral-600">
+            Enter the room code shared by the host to join as a listener.
+          </p>
+          <form onSubmit={handleJoinRoom} className="mt-5 space-y-2" noValidate>
+            <label
+              htmlFor="join-code"
+              className="block text-xs font-medium uppercase tracking-[0.14em] text-neutral-500"
+            >
+              Room code
+            </label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="join-code"
+                name="room-code"
+                type="text"
+                value={joinCode}
+                onChange={(event) => {
+                  setJoinCode(event.target.value);
+                  if (joinError) {
+                    setJoinError(null);
+                  }
+                }}
+                placeholder="ABCD-EFGH"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                maxLength={64}
+                aria-invalid={joinError ? true : undefined}
+                aria-describedby={joinError ? "join-code-error" : undefined}
+                className="h-11 w-full min-w-0 rounded-lg border border-neutral-300 bg-white px-4 font-mono text-sm uppercase tracking-wider text-neutral-950 outline-none placeholder:text-neutral-400 focus-visible:border-neutral-950 focus-visible:ring-2 focus-visible:ring-neutral-950/10"
+              />
+              <Button
+                type="submit"
+                variant="outline"
+                className="h-11 shrink-0 rounded-full border-neutral-300 px-5 text-sm font-semibold"
+              >
+                Join room
+              </Button>
+            </div>
+            {joinError && (
+              <p
+                id="join-code-error"
+                role="alert"
+                className="text-xs font-medium text-red-600"
+              >
+                {joinError}
+              </p>
+            )}
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}

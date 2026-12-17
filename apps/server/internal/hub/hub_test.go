@@ -429,6 +429,99 @@ func TestHostPlaybackControlBroadcastsScheduledSync(t *testing.T) {
 	}
 }
 
+func TestHostPlaybackControlSharesVideoID(t *testing.T) {
+	env := newTestHubEnv(t, WithClock(fixedTestClock()))
+	host := dialHubClient(t, env)
+	listener := dialHubClient(t, env)
+	const roomID = "room-video"
+	const videoID = "dQw4w9WgXcQ"
+
+	joinRoom(t, host.conn, roomID)
+	joinRoom(t, listener.conn, roomID)
+	var hostDrain RoomStateMessage
+	if msgType := readHubMessage(t, host.conn, &hostDrain); msgType != TypeRoomState {
+		t.Fatalf("host broadcast type = %q, want %q", msgType, TypeRoomState)
+	}
+
+	// Host loads a video: the optional videoId travels with playback:control
+	// and is included in the broadcast to every member, host included.
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":     TypePlaybackControl,
+		"action":   ActionPause,
+		"position": 0,
+		"videoId":  videoID,
+	})
+	for _, recipient := range []*hubClient{host, listener} {
+		var syncMessage PlaybackSyncMessage
+		if msgType := readHubMessage(t, recipient.conn, &syncMessage); msgType != TypePlaybackSync {
+			t.Fatalf("message type = %q, want %q", msgType, TypePlaybackSync)
+		}
+		if syncMessage.Revision != 3 || syncMessage.VideoID != videoID {
+			t.Fatalf("sync = revision %d videoId %q, want revision 3 videoId %q", syncMessage.Revision, syncMessage.VideoID, videoID)
+		}
+		if syncMessage.Action != ActionPause || syncMessage.Position != 0 {
+			t.Fatalf("sync action/position = %q/%v, want pause/0", syncMessage.Action, syncMessage.Position)
+		}
+	}
+
+	// Later controls without a videoId preserve the active room video.
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":     TypePlaybackControl,
+		"action":   ActionPlay,
+		"position": 3.5,
+	})
+	for _, recipient := range []*hubClient{host, listener} {
+		var syncMessage PlaybackSyncMessage
+		if msgType := readHubMessage(t, recipient.conn, &syncMessage); msgType != TypePlaybackSync {
+			t.Fatalf("message type = %q, want %q", msgType, TypePlaybackSync)
+		}
+		if syncMessage.Revision != 4 || syncMessage.VideoID != videoID {
+			t.Fatalf("sync = revision %d videoId %q, want revision 4 videoId %q", syncMessage.Revision, syncMessage.VideoID, videoID)
+		}
+	}
+
+	// Raw URLs and malformed IDs are rejected without broadcasting or
+	// changing the room playback state.
+	for _, invalidVideoID := range []string{
+		"short",
+		"https://youtu.be/" + videoID,
+		"dQw4w9WgXcQ!",
+		"dQw4w9WgXcQQ",
+	} {
+		writeHubMessage(t, host.conn, map[string]any{
+			"type":     TypePlaybackControl,
+			"action":   ActionPause,
+			"position": 0,
+			"videoId":  invalidVideoID,
+		})
+		var errMsg ErrorMessage
+		msgType := readHubMessage(t, host.conn, &errMsg)
+		if msgType != TypeError || errMsg.Type != TypeError || errMsg.Code != "invalid_video_id" {
+			t.Fatalf("invalid videoId %q: response = type %q payload %+v, want error/invalid_video_id", invalidVideoID, msgType, errMsg)
+		}
+	}
+
+	// The listener rejoining its current room gets a fresh snapshot proving
+	// the rejected video IDs did not mutate playback state or revision.
+	refreshed := joinRoom(t, listener.conn, roomID)
+	if refreshed.Revision != 4 {
+		t.Fatalf("revision after invalid video IDs = %d, want 4", refreshed.Revision)
+	}
+	if refreshed.Playback.VideoID != videoID || refreshed.Playback.Action != ActionPlay || refreshed.Playback.Position != 3.5 {
+		t.Fatalf("playback after invalid video IDs = %+v, want play at 3.5 with videoId %q", refreshed.Playback, videoID)
+	}
+
+	// A late joiner receives the active video in its room:state snapshot.
+	late := dialHubClient(t, env)
+	lateState := joinRoom(t, late.conn, roomID)
+	if lateState.Revision != 5 {
+		t.Fatalf("late join revision = %d, want 5", lateState.Revision)
+	}
+	if lateState.Playback.VideoID != videoID {
+		t.Fatalf("late join playback = %+v, want videoId %q", lateState.Playback, videoID)
+	}
+}
+
 func TestConcurrentJoinReceivesConsistentRoomState(t *testing.T) {
 	env := newTestHubEnv(t, WithClock(fixedTestClock()))
 	first := dialHubClient(t, env)

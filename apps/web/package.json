@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test lib/env.test.ts lib/ntp.test.ts lib/playback.test.ts lib/room-code.test.ts lib/sync-protocol.test.ts lib/youtube.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

@@ -112,6 +112,52 @@ func TestHealthzReturnsMinimalJSON(t *testing.T) {
 	}
 }
 
+func TestHealthzEchoesOnlyAllowlistedOriginsForCORS(t *testing.T) {
+	env := newTestServerEnv(t, true, allowedOrigin, secondaryOrigin)
+
+	for _, tc := range []struct {
+		name       string
+		origin     string
+		wantHeader bool
+	}{
+		{name: "allowed origin", origin: allowedOrigin, wantHeader: true},
+		{name: "secondary allowed origin", origin: secondaryOrigin, wantHeader: true},
+		{name: "deceptive suffix", origin: allowedOrigin + ".evil.example", wantHeader: false},
+		{name: "attacker origin", origin: "https://evil.example", wantHeader: false},
+		{name: "no origin", origin: "", wantHeader: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, env.httpBase+"/healthz", nil)
+			if err != nil {
+				t.Fatalf("build request: %v", err)
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			resp, err := env.httpSrv.Client().Do(req)
+			if err != nil {
+				t.Fatalf("GET /healthz: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+			}
+
+			acao := resp.Header.Get("Access-Control-Allow-Origin")
+			if tc.wantHeader {
+				if acao != tc.origin {
+					t.Fatalf("Access-Control-Allow-Origin = %q, want %q", acao, tc.origin)
+				}
+				if vary := resp.Header.Get("Vary"); vary != "Origin" {
+					t.Fatalf("Vary = %q, want Origin", vary)
+				}
+			} else if acao != "" {
+				t.Fatalf("Access-Control-Allow-Origin = %q, want empty", acao)
+			}
+		})
+	}
+}
+
 func TestHealthzRejectsUnsupportedMethods(t *testing.T) {
 	env := newTestServerEnv(t, false, "http://localhost:3000")
 

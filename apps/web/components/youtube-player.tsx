@@ -1,0 +1,679 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
+import {
+  DRIFT_CHECK_INTERVAL_MS,
+  computeExpectedPosition,
+  hasExcessiveDrift,
+  type PlaybackState,
+} from "@/lib/playback";
+import { localTimeToServer, serverTimeToLocal } from "@/lib/ntp";
+import { isValidYouTubeVideoId } from "@/lib/youtube";
+
+const YOUTUBE_API_URL = "https://www.youtube.com/iframe_api";
+const YOUTUBE_API_TIMEOUT_MS = 12000;
+const ACTIVATION_CHECK_DELAY_MS = 1200;
+const CUE_FALLBACK_DELAY_MS = 600;
+const IMMEDIATE_THRESHOLD_MS = 25;
+const SEEK_DEADBAND_SECONDS = 0.05;
+
+const YT_STATE = {
+  UNSTARTED: -1,
+  ENDED: 0,
+  PLAYING: 1,
+  PAUSED: 2,
+  BUFFERING: 3,
+  CUED: 5,
+} as const;
+
+type YouTubePlayerLike = {
+  playVideo(): void;
+  pauseVideo(): void;
+  stopVideo(): void;
+  seekTo(seconds: number, allowSeekAhead: boolean): void;
+  cueVideoById(options: { videoId: string; startSeconds?: number }): void;
+  getCurrentTime(): number;
+  getPlayerState(): number;
+  destroy(): void;
+};
+
+type YouTubePlayerEvent = {
+  target: YouTubePlayerLike;
+  data: number;
+};
+
+type YouTubeNamespace = {
+  Player: new (
+    element: string | HTMLElement,
+    options: {
+      width?: string | number;
+      height?: string | number;
+      playerVars?: Record<string, string | number>;
+      events?: {
+        onReady?: (event: { target: YouTubePlayerLike }) => void;
+        onStateChange?: (event: YouTubePlayerEvent) => void;
+        onError?: (event: YouTubePlayerEvent) => void;
+      };
+    },
+  ) => YouTubePlayerLike;
+};
+
+declare global {
+  interface Window {
+    YT?: YouTubeNamespace;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let youtubeApiPromise: Promise<YouTubeNamespace> | null = null;
+let playerMountCounter = 0;
+
+/** Loads the official YouTube IFrame Player API script once. */
+function loadYouTubeIframeApi(): Promise<YouTubeNamespace> {
+  if (typeof window === "undefined") {
+    return Promise.reject(
+      new Error("YouTube IFrame API is only available in the browser."),
+    );
+  }
+  if (window.YT?.Player) {
+    return Promise.resolve(window.YT);
+  }
+  if (youtubeApiPromise) {
+    return youtubeApiPromise;
+  }
+
+  youtubeApiPromise = new Promise<YouTubeNamespace>((resolve, reject) => {
+    let settled = false;
+    let timeout = 0;
+
+    const finish = (api: YouTubeNamespace | null, error?: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timeout);
+      if (api) {
+        resolve(api);
+      } else {
+        youtubeApiPromise = null;
+        reject(error ?? new Error("YouTube IFrame API failed to load."));
+      }
+    };
+
+    timeout = window.setTimeout(() => {
+      finish(
+        null,
+        new Error(
+          "Timed out loading the YouTube IFrame API. Check your network or content blocker.",
+        ),
+      );
+    }, YOUTUBE_API_TIMEOUT_MS);
+
+    const previousCallback = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      try {
+        previousCallback?.();
+      } catch {
+        // A third-party callback must not prevent our resolve.
+      }
+      if (window.YT?.Player) {
+        finish(window.YT);
+      } else {
+        finish(null, new Error("YouTube IFrame API loaded without a Player constructor."));
+      }
+    };
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[data-marove-youtube-api="true"]',
+    );
+    if (existingScript) {
+      existingScript.addEventListener(
+        "error",
+        () => {
+          finish(null, new Error("Could not load the YouTube IFrame API script."));
+        },
+        { once: true },
+      );
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src = YOUTUBE_API_URL;
+    script.async = true;
+    script.dataset.maroveYoutubeApi = "true";
+    script.addEventListener(
+      "error",
+      () => {
+        script.remove();
+        finish(
+          null,
+          new Error("Could not load the YouTube IFrame API script. Check your network or content blocker."),
+        );
+      },
+      { once: true },
+    );
+    document.head.appendChild(script);
+  });
+
+  return youtubeApiPromise;
+}
+
+function youtubeErrorMessage(code: number): string {
+  switch (code) {
+    case 2:
+      return "YouTube rejected the player parameters.";
+    case 5:
+      return "The YouTube HTML5 player could not play this video.";
+    case 100:
+      return "This YouTube video is unavailable, private, or removed.";
+    case 101:
+    case 150:
+      return "The video owner does not allow playback in embedded players.";
+    default:
+      return `The YouTube player reported an error (code ${code}).`;
+  }
+}
+
+function safeGetCurrentTime(player: YouTubePlayerLike): number {
+  try {
+    const current = player.getCurrentTime();
+    return Number.isFinite(current) && current > 0 ? current : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export type YouTubePlayerHandle = {
+  /** Current local player time in seconds, or 0 before the player is ready. */
+  getCurrentTime(): number;
+  /** Retries playback inside a user gesture when autoplay was blocked. */
+  resumePlayback(): void;
+};
+
+type YouTubePlayerProps = {
+  ref?: Ref<YouTubePlayerHandle>;
+  /** Active room video ID. Must be an exact 11-character ID, never a URL. */
+  videoId: string | null;
+  /** Authoritative room playback snapshot from the sync server. */
+  playback: PlaybackState | null;
+  /** serverTime - localTime in milliseconds from NTP calibration. */
+  clockOffsetMs: number;
+};
+
+/**
+ * Thin wrapper around the YouTube IFrame Player API.
+ *
+ * Only validated 11-character video IDs ever reach the player; user-supplied
+ * URLs are never rendered in an iframe. Playback follows the authoritative
+ * playback state and re-checks drift every ~3 seconds.
+ */
+export function YouTubePlayer({
+  ref,
+  videoId,
+  playback,
+  clockOffsetMs,
+}: YouTubePlayerProps) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const playerRef = useRef<YouTubePlayerLike | null>(null);
+  const playerReadyRef = useRef(false);
+  const playerStateRef = useRef<number>(YT_STATE.UNSTARTED);
+  const loadedVideoIdRef = useRef<string | null>(null);
+  const videoIdRef = useRef<string | null>(null);
+  const playbackRef = useRef<PlaybackState | null>(null);
+  const clockOffsetRef = useRef(clockOffsetMs);
+  const applyPlaybackRef = useRef<((playback: PlaybackState | null) => void) | null>(null);
+  const applyTimerRef = useRef<number | null>(null);
+  const activationTimerRef = useRef<number | null>(null);
+  const cuePendingRef = useRef(false);
+
+  const [viewState, setViewState] = useState<"loading" | "ready" | "error">("loading");
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [needsActivation, setNeedsActivation] = useState(false);
+
+  const normalizedVideoId =
+    videoId && isValidYouTubeVideoId(videoId) ? videoId : null;
+  const playbackAction = playback?.action ?? null;
+  const playbackPosition = playback?.position ?? null;
+  const playbackStartAt = playback?.startAtServerTs ?? null;
+  const playbackVideoId = playback?.videoId ?? null;
+
+  const clearApplyTimer = useCallback(() => {
+    if (applyTimerRef.current !== null) {
+      window.clearTimeout(applyTimerRef.current);
+      applyTimerRef.current = null;
+    }
+  }, []);
+
+  const clearActivationTimer = useCallback(() => {
+    if (activationTimerRef.current !== null) {
+      window.clearTimeout(activationTimerRef.current);
+      activationTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleActivationCheck = useCallback(() => {
+    clearActivationTimer();
+    activationTimerRef.current = window.setTimeout(() => {
+      activationTimerRef.current = null;
+      const state = playerStateRef.current;
+      if (state !== YT_STATE.PLAYING && state !== YT_STATE.BUFFERING) {
+        setNeedsActivation(true);
+      }
+    }, ACTIVATION_CHECK_DELAY_MS);
+  }, [clearActivationTimer]);
+
+  const applyPlayback = useCallback(
+    (nextPlayback: PlaybackState | null) => {
+      clearApplyTimer();
+      if (!nextPlayback) {
+        return;
+      }
+      const player = playerRef.current;
+      if (!player || !playerReadyRef.current) {
+        return;
+      }
+
+      const targetVideoId = videoIdRef.current;
+      if (!targetVideoId || !isValidYouTubeVideoId(targetVideoId)) {
+        if (loadedVideoIdRef.current !== null) {
+          loadedVideoIdRef.current = null;
+          try {
+            player.stopVideo();
+          } catch {
+            // Player may be mid-teardown.
+          }
+        }
+        setNeedsActivation(false);
+        return;
+      }
+
+      if (loadedVideoIdRef.current !== targetVideoId) {
+        loadedVideoIdRef.current = targetVideoId;
+        cuePendingRef.current = true;
+        setRuntimeError(null);
+        try {
+          player.cueVideoById({
+            videoId: targetVideoId,
+            startSeconds: Math.max(0, nextPlayback.position),
+          });
+        } catch {
+          setRuntimeError("The YouTube player could not load this video.");
+        }
+        // Fallback: if the CUED event does not fire (slow network or player
+        // quirk), apply the pending action anyway after a short delay.
+        applyTimerRef.current = window.setTimeout(() => {
+          applyTimerRef.current = null;
+          if (cuePendingRef.current) {
+            cuePendingRef.current = false;
+            applyPlaybackRef.current?.(playbackRef.current);
+          }
+        }, CUE_FALLBACK_DELAY_MS);
+        return;
+      }
+
+      const localNow = Date.now();
+      const startLocal = serverTimeToLocal(
+        nextPlayback.startAtServerTs,
+        clockOffsetRef.current,
+      );
+
+      const runScheduled = (action: () => void) => {
+        const delay = startLocal - localNow;
+        if (delay > IMMEDIATE_THRESHOLD_MS) {
+          applyTimerRef.current = window.setTimeout(() => {
+            applyTimerRef.current = null;
+            action();
+          }, delay);
+        } else {
+          action();
+        }
+      };
+
+      if (nextPlayback.action === "play") {
+        runScheduled(() => {
+          const activePlayer = playerRef.current;
+          if (!activePlayer) {
+            return;
+          }
+          const serverNow = localTimeToServer(
+            Date.now(),
+            clockOffsetRef.current,
+          );
+          const expected = computeExpectedPosition(
+            nextPlayback,
+            serverNow,
+            true,
+          );
+          const current = safeGetCurrentTime(activePlayer);
+          if (
+            playerStateRef.current !== YT_STATE.PLAYING ||
+            Math.abs(current - expected) > SEEK_DEADBAND_SECONDS
+          ) {
+            try {
+              activePlayer.seekTo(expected, true);
+            } catch {
+              // Ignore transient player errors; the drift loop retries.
+            }
+          }
+          try {
+            activePlayer.playVideo();
+          } catch {
+            // Activation overlay handles a blocked autoplay attempt.
+          }
+          scheduleActivationCheck();
+        });
+        return;
+      }
+
+      if (nextPlayback.action === "pause") {
+        runScheduled(() => {
+          const activePlayer = playerRef.current;
+          if (!activePlayer) {
+            return;
+          }
+          clearActivationTimer();
+          setNeedsActivation(false);
+          try {
+            activePlayer.pauseVideo();
+            activePlayer.seekTo(Math.max(0, nextPlayback.position), true);
+          } catch {
+            // Ignore transient player errors.
+          }
+        });
+        return;
+      }
+
+      // seek: preserve whether the player was playing locally.
+      runScheduled(() => {
+        const activePlayer = playerRef.current;
+        if (!activePlayer) {
+          return;
+        }
+        const state = playerStateRef.current;
+        const wasPlaying =
+          state === YT_STATE.PLAYING || state === YT_STATE.BUFFERING;
+        const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+        const expected = computeExpectedPosition(
+          nextPlayback,
+          serverNow,
+          wasPlaying,
+        );
+        try {
+          activePlayer.seekTo(expected, true);
+          if (wasPlaying) {
+            activePlayer.playVideo();
+          }
+        } catch {
+          // Ignore transient player errors.
+        }
+      });
+    },
+    [clearActivationTimer, clearApplyTimer, scheduleActivationCheck],
+  );
+
+  useEffect(() => {
+    applyPlaybackRef.current = applyPlayback;
+  }, [applyPlayback]);
+
+  // Keep the latest values in refs so async player callbacks always read the
+  // newest authoritative state and calibrated clock offset.
+  useEffect(() => {
+    clockOffsetRef.current = clockOffsetMs;
+  }, [clockOffsetMs]);
+
+  useEffect(() => {
+    videoIdRef.current = normalizedVideoId;
+  }, [normalizedVideoId]);
+
+  useEffect(() => {
+    const nextPlayback: PlaybackState | null =
+      playbackAction === null ||
+      playbackPosition === null ||
+      playbackStartAt === null
+        ? null
+        : {
+            action: playbackAction,
+            position: playbackPosition,
+            startAtServerTs: playbackStartAt,
+            ...(playbackVideoId ? { videoId: playbackVideoId } : {}),
+          };
+    playbackRef.current = nextPlayback;
+    // Defer the player side effects to a timer callback (still within the
+    // same frame) so React state updates stay out of the synchronous effect
+    // body. A newer playback update cancels this pending apply.
+    const timer = window.setTimeout(() => {
+      applyPlayback(nextPlayback);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    playbackAction,
+    playbackPosition,
+    playbackStartAt,
+    playbackVideoId,
+    applyPlayback,
+  ]);
+
+  // Load the IFrame API and create the player on mount. A fresh child div is
+  // created per run so React StrictMode remounts never reuse a replaced node.
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) {
+      return;
+    }
+    let cancelled = false;
+    playerMountCounter += 1;
+    const mount = document.createElement("div");
+    mount.id = `marove-youtube-player-${playerMountCounter}`;
+    mount.className = "h-full w-full";
+    wrapper.appendChild(mount);
+
+    loadYouTubeIframeApi()
+      .then((api) => {
+        if (cancelled) {
+          return;
+        }
+        const player = new api.Player(mount.id, {
+          width: "100%",
+          height: "100%",
+          playerVars: {
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            iv_load_policy: 3,
+            modestbranding: 1,
+            playsinline: 1,
+            rel: 0,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: (event) => {
+              if (cancelled) {
+                return;
+              }
+              playerRef.current = event.target;
+              playerReadyRef.current = true;
+              setViewState("ready");
+              applyPlayback(playbackRef.current);
+            },
+            onStateChange: (event) => {
+              if (cancelled) {
+                return;
+              }
+              playerStateRef.current = event.data;
+              if (event.data === YT_STATE.PLAYING) {
+                clearActivationTimer();
+                setNeedsActivation(false);
+              }
+              if (event.data === YT_STATE.CUED && cuePendingRef.current) {
+                cuePendingRef.current = false;
+                applyPlayback(playbackRef.current);
+              }
+            },
+            onError: (event) => {
+              if (cancelled) {
+                return;
+              }
+              setRuntimeError(youtubeErrorMessage(event.data));
+            },
+          },
+        });
+        playerRef.current = player;
+      })
+      .catch((error: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        setViewState("error");
+        setApiError(
+          error instanceof Error
+            ? error.message
+            : "Could not load the YouTube IFrame API.",
+        );
+      });
+
+    return () => {
+      cancelled = true;
+      clearApplyTimer();
+      clearActivationTimer();
+      playerReadyRef.current = false;
+      playerStateRef.current = YT_STATE.UNSTARTED;
+      loadedVideoIdRef.current = null;
+      cuePendingRef.current = false;
+      const player = playerRef.current;
+      playerRef.current = null;
+      if (player) {
+        try {
+          player.destroy();
+        } catch {
+          // Player teardown is best-effort.
+        }
+      }
+      if (mount.parentNode === wrapper) {
+        wrapper.removeChild(mount);
+      }
+    };
+  }, [applyPlayback, clearActivationTimer, clearApplyTimer]);
+
+  // Drift-correction loop: compare local player time against the expected
+  // server position every ~3s and seek when drift exceeds 250ms.
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      const player = playerRef.current;
+      const currentPlayback = playbackRef.current;
+      const targetVideoId = videoIdRef.current;
+      if (
+        !player ||
+        !playerReadyRef.current ||
+        !currentPlayback ||
+        !targetVideoId ||
+        loadedVideoIdRef.current !== targetVideoId
+      ) {
+        return;
+      }
+      const state = playerStateRef.current;
+      if (state !== YT_STATE.PLAYING && state !== YT_STATE.PAUSED) {
+        return;
+      }
+      const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+      const expected = computeExpectedPosition(
+        currentPlayback,
+        serverNow,
+        state === YT_STATE.PLAYING,
+      );
+      const current = safeGetCurrentTime(player);
+      if (hasExcessiveDrift(current, expected)) {
+        try {
+          player.seekTo(expected, true);
+          if (state === YT_STATE.PLAYING) {
+            player.playVideo();
+          }
+        } catch {
+          // Ignore transient player errors; the next tick retries.
+        }
+      }
+    }, DRIFT_CHECK_INTERVAL_MS);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const resumePlayback = useCallback(() => {
+    const player = playerRef.current;
+    if (!player) {
+      return;
+    }
+    setNeedsActivation(false);
+    applyPlayback(playbackRef.current);
+    try {
+      player.playVideo();
+    } catch {
+      // scheduleActivationCheck below re-surfaces the overlay if needed.
+    }
+    scheduleActivationCheck();
+  }, [applyPlayback, scheduleActivationCheck]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      getCurrentTime: () =>
+        playerRef.current ? safeGetCurrentTime(playerRef.current) : 0,
+      resumePlayback,
+    }),
+    [resumePlayback],
+  );
+
+  return (
+    <div className="space-y-2">
+      <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-950">
+        <div
+          ref={wrapperRef}
+          className="absolute inset-0 [&_iframe]:absolute [&_iframe]:inset-0 [&_iframe]:h-full [&_iframe]:w-full"
+        />
+
+        {!normalizedVideoId && viewState !== "error" && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center text-sm font-medium text-white/70">
+            {viewState === "loading"
+              ? "Loading YouTube player…"
+              : "Waiting for the host to load a YouTube video."}
+          </div>
+        )}
+
+        {viewState === "error" && (
+          <div
+            role="alert"
+            className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm leading-6 text-white/80"
+          >
+            {apiError ?? "The YouTube player could not be loaded."}
+          </div>
+        )}
+
+        {needsActivation && normalizedVideoId && viewState === "ready" && (
+          <div className="absolute inset-x-0 bottom-0 flex flex-col gap-3 bg-neutral-950/90 px-4 py-3 backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs leading-5 text-white/85 sm:text-sm">
+              Your browser blocked autoplay for this tab.
+            </p>
+            <button
+              type="button"
+              onClick={resumePlayback}
+              className="inline-flex h-9 shrink-0 items-center justify-center rounded-full bg-white px-4 text-xs font-semibold text-neutral-950 transition-colors hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              Enable playback
+            </button>
+          </div>
+        )}
+      </div>
+
+      {runtimeError && viewState !== "error" && (
+        <p role="alert" className="text-xs font-medium text-red-600">
+          {runtimeError}
+        </p>
+      )}
+    </div>
+  );
+}

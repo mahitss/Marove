@@ -46,10 +46,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// /healthz is public, non-sensitive liveness data. Echo only exact
+	// allowlisted origins so the browser web app can read health status
+	// without widening the WebSocket origin policy.
+	if origins := r.Header.Values("Origin"); len(origins) == 1 && s.policy.IsAllowed(origins[0]) {
+		w.Header().Set("Access-Control-Allow-Origin", origins[0])
+		w.Header().Add("Vary", "Origin")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, healthzBody)
 }

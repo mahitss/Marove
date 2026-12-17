@@ -34,6 +34,11 @@ const (
 
 var roomIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
+// videoIDPattern matches an exact 11-character YouTube video ID. Raw URLs and
+// arbitrary strings are rejected; clients must extract and validate the ID
+// before sending it.
+var videoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+
 // Options configures a Hub. Zero values are replaced with safe defaults.
 type Options struct {
 	ReadLimit    int64
@@ -424,16 +429,25 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 		h.sendErrorMessage(c, "invalid_position", "position must be a finite, non-negative number")
 		return
 	}
+	if msg.VideoID != "" && !videoIDPattern.MatchString(msg.VideoID) {
+		h.sendErrorMessage(c, "invalid_video_id", "videoId must be an 11-character YouTube video ID")
+		return
+	}
 
 	now := h.nowMs()
 	startAt := now + PlaybackLeadTime.Milliseconds()
 	position := *msg.Position
+	videoID := room.playback.VideoID
+	if msg.VideoID != "" {
+		videoID = msg.VideoID
+	}
 
 	room.revision++
 	room.playback = PlaybackState{
 		Action:          msg.Action,
 		Position:        position,
 		StartAtServerTs: startAt,
+		VideoID:         videoID,
 	}
 	h.broadcastLocked(room, PlaybackSyncMessage{
 		Type:            TypePlaybackSync,
@@ -444,6 +458,7 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 		StartAtServerTs: startAt,
 		SenderID:        c.id,
 		ServerTs:        now,
+		VideoID:         videoID,
 	})
 }
 

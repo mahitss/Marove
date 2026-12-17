@@ -34,6 +34,9 @@ type inMessage struct {
 	Action       string   `json:"action,omitempty"`
 	Position     *float64 `json:"position,omitempty"`
 	ClientSentAt int64    `json:"clientSentAt,omitempty"`
+	// VideoID optionally selects the YouTube video for the room. It must be an
+	// exact 11-character YouTube video ID, never a raw URL.
+	VideoID string `json:"videoId,omitempty"`
 }
 
 // SessionReadyMessage is sent once after upgrade. ClientID is the temporary
@@ -69,10 +72,13 @@ type RoomLeftMessage struct {
 
 // PlaybackState is the authoritative room playback snapshot. StartAtServerTs is
 // Unix milliseconds on the server clock; it is 0 before the first control.
+// VideoID is the validated 11-character YouTube video ID, empty before the host
+// selects a video.
 type PlaybackState struct {
 	Action          string  `json:"action"`
 	Position        float64 `json:"position"`
 	StartAtServerTs int64   `json:"startAtServerTs"`
+	VideoID         string  `json:"videoId,omitempty"`
 }
 
 // RoomStateMessage is a full authoritative room snapshot. Revision increases
@@ -89,6 +95,7 @@ type RoomStateMessage struct {
 
 // PlaybackSyncMessage is broadcast to every room member after the host issues
 // a valid playback:control command. Playback takes effect at StartAtServerTs.
+// VideoID is the active room video ID after applying the command.
 type PlaybackSyncMessage struct {
 	Type            string  `json:"type"`
 	RoomID          string  `json:"roomId"`
@@ -98,4 +105,5 @@ type PlaybackSyncMessage struct {
 	StartAtServerTs int64   `json:"startAtServerTs"`
 	SenderID        string  `json:"senderId"`
 	ServerTs        int64   `json:"serverTs"`
+	VideoID         string  `json:"videoId,omitempty"`
 }

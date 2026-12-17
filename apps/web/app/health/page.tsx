@@ -5,19 +5,26 @@ import { BrandMark } from "@/components/brand-mark";
 export const metadata: Metadata = {
   title: "Web health",
   description:
-    "Static web-shell status for MAROVE. This page does not test the sync server, database, or YouTube playback.",
+    "Static web-shell status for MAROVE. Live sync-server reachability is checked from the home page; this page does not test the database or YouTube playback.",
 };
 
 const checks = [
   {
     label: "Web application",
     value: "Serving pages",
-    detail: "Next.js 16.5.2 static route",
+    detail: "Next.js 16.5.2 App Router with the live room routes",
   },
   {
     label: "Sync engine",
-    value: "Not connected",
-    detail: "Awaiting the M001.3 server implementation",
+    value: "Client wired",
+    detail:
+      "Typed WebSocket sync client, NTP clock calibration, and host-authoritative playback controls (M002.1). Live reachability is checked on the home page via GET /healthz.",
+  },
+  {
+    label: "YouTube playback",
+    value: "Client-side",
+    detail:
+      "YouTube IFrame Player API wrapper with drift correction; a host must load a video and browser autoplay rules may require a click.",
   },
   {
     label: "Database",
@@ -50,9 +57,9 @@ export default function HealthPage() {
           Web shell is responding.
         </h1>
         <p className="mt-5 max-w-xl text-base leading-7 text-neutral-600">
-          This static page confirms the Next.js web shell built and can serve
-          routes. It does not test the sync server, database, authentication,
-          or YouTube playback.
+          This static page confirms the Next.js web app built and can serve
+          routes. It does not perform live health checks against the sync
+          server, database, authentication, or YouTube playback.
         </p>
 
         <dl className="mt-10 divide-y divide-neutral-200 border-y border-neutral-200">
@@ -85,7 +92,7 @@ export default function HealthPage() {
       </section>
 
       <footer className="border-t border-neutral-200 py-6 text-sm text-neutral-500">
-        MAROVE · Static web health · M001.2
+        MAROVE · Static web health · M002.1
       </footer>
     </main>
   );
