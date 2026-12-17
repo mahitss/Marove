@@ -12,12 +12,12 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M002.1, commit `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43` (pushed to `origin/main`) |
-| Active working branch | `docs/m001-4a-db-auth-adr` (created from `main` at `94c7fa5`) |
+| Approved baseline on `main` | M001.4a, commit `cb0c2b17005b732a0b757043905dabcd339f64c5` (pushed to `origin/main`) |
+| Active working branch | `feat/m001-4b-db-auth-rbac` (created from `main` at `cb0c2b1`) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43` — unchanged by M001.4a |
-| Current milestone | M001.4a — Database, Auth, RBAC & Immutable Audit Log Architecture (ADR); docs authored, awaiting Product Owner approval |
-| Next gated implementation milestone | M001.4b — database driver/migrations, auth/ticket flow, RBAC, RLS, and audit implementation (blocked on ADR-002/ADR-003 approval) |
+| Remote `main` | `cb0c2b17005b732a0b757043905dabcd339f64c5` — M001.4a merged |
+| Current milestone | M001.4b — Database Migrations, Go Migrator, Auth/JWKS, RBAC & Audit Log API; implemented on branch `feat/m001-4b-db-auth-rbac` at `bdca8f9`, awaiting review |
+| Next gated implementation milestone | M001.4b review/merge, then M002.2 (Next.js BFF cookie routes & admin UI) |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -52,8 +52,8 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | D-009 | M001.2 web foundation: Next.js 16.5.2 App Router under `apps/web` with self-contained pnpm 12.18.0 lockfile; Tailwind CSS v4 + shadcn/ui (`base-nova`, neutral tokens) restyled to a light-only `#ffffff` theme; static landing shell with honest offline status and static `/health` route; `poweredByHeader: false` plus baseline response headers. No backend, auth, YouTube, WebSocket client, or `/admin` code. | **APPROVED** — merged into `main` at `1228ae79370b3f91add623bd90d4e8b0e94b08bd`, pushed to `origin/main` |
 | D-010 | M001.3 Go sync server foundation: standalone `apps/server` module on `feat/m001-3-go-sync-hub` using Go 1.27.5 and only `github.com/coder/websocket` v1.8.16 beyond the standard library; fail-closed `APP_ENV`/`PORT`/`ALLOWED_ORIGINS` config; exact pre-upgrade Origin middleware + exact `OriginPatterns` defense-in-depth with `InsecureSkipVerify: false`; minimal `GET /healthz`; Origin-protected `GET /ws`; `time:ping`/`time:pong`; on-demand rooms with first-joiner temporary host; host-only `playback:control` → scheduled `playback:sync`; bounded queues, strict read limit, empty-room cleanup, and SIGINT/SIGTERM graceful shutdown. No changes to `apps/web/` or `db/migrations/`; no compiled binaries committed. | **APPROVED** — merged into `main` at `9377f12c263376758c4c650c0ddc840fa44bed0a`, pushed to `origin/main` |
 | D-011 | M002.1 web sync room: typed native-WebSocket sync client mirrored to the Go protocol with three `time:ping` NTP probes per connect, lowest-RTT clock offset selection, bounded exponential-backoff reconnect, and clean `socket.close()` teardown; strict 11-character `[A-Za-z0-9_-]{11}` YouTube ID validation; official YouTube IFrame Player wrapper with scheduled playback and ~3s / >250ms drift correction; pure-white `/` (honest Create Room, Join with Code, live `GET /healthz` status) and `/room/[code]` two-column room UI with host/listener role derived only from server `sessionId === roomState.hostId`; minimal additive server changes only: optional validated `videoId` on playback protocol messages (host selects YouTube video) and exact-allowlisted-Origin CORS headers on public `/healthz`. No `db/migrations/` changes, no auth/persistence/RBAC, no new web dependencies, no CSP yet. | **APPROVED** — approval conveyed by the M001.4a directive; fast-forward merged into `main` at `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43`, pushed to `origin/main` |
-| D-012 | M001.4a database architecture (ADR-002): use `github.com/jackc/pgx/v5` + `pgxpool` with conservative pool sizing (`MaxConns` default 6, hard cap 8) for Render Free/Supabase Free; keep `db/migrations` canonical forward-only SQL applied by a repo-owned Go migrator (`apps/server/cmd/migrate` in M001.4b) using checksum/advisory lock/one transaction per migration and no `psql` or Supabase CLI migration-history dependency; schema for `profiles`, `rooms`, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, and append-only `admin_audit_logs`; live ticks, sockets, presence, NTP probes, and rate-limit counters stay ephemeral in Go memory. | Proposed in `docs/ADR-002-database-and-migrations.md` — awaiting Product Owner approval; implementation gated to M001.4b |
-| D-013 | M001.4a auth/RBAC/audit architecture (ADR-003): Supabase Auth for identity, Next.js BFF holding sessions in `HttpOnly`/`Secure`/`SameSite=Lax` cookies, Go independently verifying asymmetric Supabase JWTs via JWKS; 30s single-use opaque WebSocket ticket minted over authenticated HTTPS and delivered in the first `auth:exchange` frame (never URLs/query strings/localStorage); complete default-deny RBAC matrix resolved from PostgreSQL; Platform Admin only from `profiles.platform_role` with no implicit room powers; RLS defense-in-depth on exposed tables; append-only audit logs enforced by revokes + RLS + trigger + fail-closed atomic writes. | Proposed in `docs/ADR-003-auth-rbac-and-admin-audit.md` — awaiting Product Owner approval; implementation gated to M001.4b |
+| D-012 | M001.4a database architecture (ADR-002): use `github.com/jackc/pgx/v5` + `pgxpool` with conservative pool sizing (`MaxConns` default 6, hard cap 8) for Render Free/Supabase Free; keep `db/migrations` canonical forward-only SQL applied by a repo-owned Go migrator (`apps/server/cmd/migrate` in M001.4b) using checksum/advisory lock/one transaction per migration and no `psql` or Supabase CLI migration-history dependency; schema for `profiles`, `rooms`, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, and append-only `admin_audit_logs`; live ticks, sockets, presence, NTP probes, and rate-limit counters stay ephemeral in Go memory. | **APPROVED** — approved in M001.4a; implemented in M001.4b at commit `bdca8f9` (`feat/m001-4b-db-auth-rbac`) |
+| D-013 | M001.4a auth/RBAC/audit architecture (ADR-003): Supabase Auth for identity, Next.js BFF holding sessions in `HttpOnly`/`Secure`/`SameSite=Lax` cookies, Go independently verifying asymmetric Supabase JWTs via JWKS; 30s single-use opaque WebSocket ticket minted over authenticated HTTPS and delivered in the first `auth:exchange` frame (never URLs/query strings/localStorage); complete default-deny RBAC matrix resolved from PostgreSQL; Platform Admin only from `profiles.platform_role` with no implicit room powers; RLS defense-in-depth on exposed tables; append-only audit logs enforced by revokes + RLS + trigger + fail-closed atomic writes. | **APPROVED** — approved in M001.4a; implemented in M001.4b at commit `bdca8f9` (`feat/m001-4b-db-auth-rbac`) |
 
 ## 4. Milestone Log
 
@@ -201,22 +201,43 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M001.4a — Database, Auth, RBAC & Immutable Audit Log Architecture (ADR)
 
-- **Status:** `DESIGN COMPLETE` / locally verified — **AWAITING PRODUCT OWNER APPROVAL** (docs-only branch; not merged, not pushed).
-- **Type:** Architecture and security design only; zero application code, migrations, package installs, or dependency edits.
+- **Status:** **APPROVED** — approval conveyed by the M001.4b directive; fast-forward merged into `main` and pushed to `origin/main`.
+- **Approval / merge evidence:** At approval time, local `main`, `origin/main`, and local `docs/m001-4a-db-auth-adr` all pointed to `cb0c2b17005b732a0b757043905dabcd339f64c5` (`docs(adr): add M001.4a database, auth, RBAC & audit architecture`). `main` was fast-forwarded and pushed to `origin/main`.
 - **Branch:** `docs/m001-4a-db-auth-adr`, started from `main` at `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43`.
 - **Deliverables:**
-  - `docs/ADR-002-database-and-migrations.md` — selects `pgx/v5` + `pgxpool` with Render Free/Supabase Free pool sizing; resolves R-006 by keeping `db/migrations` canonical forward-only SQL applied by a repo-owned Go migrator (checksum/advisory lock/one transaction per file, no `psql` requirement) with Supabase CLI optional and non-canonical; defines rollback/recovery (fix-forward, expand–migrate–contract, verified exports, no assumed PITR) and local verification without `psql`; defines schema for `profiles`, `rooms`, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, append-only `admin_audit_logs`, and `private.schema_migrations`; separates ephemeral Go state (sockets, presence, NTP probes, live ticks/timers, tickets, rate-limit counters) from persisted PostgreSQL state (identity, ownership, saved room/playback snapshot, DJ grants, queues/votes, bans, audit logs).
-  - `docs/ADR-003-auth-rbac-and-admin-audit.md` — selects Supabase Auth with Next.js BFF `HttpOnly`/`Secure`/`SameSite=Lax` cookie sessions; Go independently verifies asymmetric Supabase JWTs via JWKS (issuer/audience/expiry/skew, reject `anon`/`service_role`/`alg:none`/HS256, DB profile/ban checks, no role from metadata/payloads); WebSocket auth uses a 30s single-use opaque ticket minted over authenticated HTTPS and delivered in the first `auth:exchange` frame (no tokens in URLs/query strings/localStorage); ratifies complete default-deny HTTP/WebSocket RBAC command matrix across Guest, Listener, Host/DJ, and Platform Admin; defines per-table RLS/grants for exposed tables and server-only secret placement; specifies append-only admin audit controls (revoke UPDATE/DELETE/TRUNCATE from app/browser roles, INSERT/SELECT only for runtime, RLS deny for browser roles, trigger rejecting mutation, atomic fail-closed write path, redacted metadata, keyed IP/session hashes).
+  - `docs/ADR-002-database-and-migrations.md` — selects `pgx/v5` + `pgxpool` with Render Free/Supabase Free pool sizing; resolves R-006 by keeping `db/migrations` canonical forward-only SQL applied by a repo-owned Go migrator (checksum/advisory lock/one transaction per file, no `psql` requirement) with Supabase CLI optional and non-canonical; defines rollback/recovery (fix-forward, expand–migrate–contract, verified exports, no assumed PITR) and local verification without `psql`; defines schema for `profiles`, `rooms`, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, append-only `admin_audit_logs`, and `private.schema_migrations`; separates ephemeral Go state from persisted PostgreSQL state.
+  - `docs/ADR-003-auth-rbac-and-admin-audit.md` — selects Supabase Auth with Next.js BFF `HttpOnly`/`Secure`/`SameSite=Lax` cookie sessions; Go independently verifies asymmetric Supabase JWTs via JWKS (issuer/audience/expiry/skew, reject `anon`/`service_role`/`alg:none`/HS256, DB profile/ban checks, no role from metadata/payloads); WebSocket auth uses a 30s single-use opaque ticket minted over authenticated HTTPS and delivered in the first `auth:exchange` frame (no tokens in URLs/query strings/localStorage); ratifies complete default-deny HTTP/WebSocket RBAC command matrix; defines per-table RLS/grants; specifies append-only admin audit controls with fail-closed atomic writes.
   - Updated this ledger: M002.1 marked APPROVED/merged at `94c7fa5`; M001.4a recorded; decisions D-012/D-013 added; R-006/R-007/R-011 updated; risks R-020/R-021 added.
-- **Verification evidence (docs-only, pre-commit):**
-  - `git status --short` → only `M docs/ENGINEERING-LEDGER.md`, `?? docs/ADR-002-database-and-migrations.md`, `?? docs/ADR-003-auth-rbac-and-admin-audit.md`.
-  - `git diff --check` → no output, exit `0`.
-  - Secret-pattern scan across the two new ADRs and ledger added lines → `0` matches.
-  - Staged verification (`git diff --cached --stat`, `git diff --cached --check`, staged secret scan, staged path check) recorded in the M001.4a completion report; commit SHA recorded there as it cannot be embedded in this commit.
-- **Not changed (intentional):** zero changes in `apps/web/`, `apps/server/`, `db/migrations/`, root `.env.example`, `go.mod`/`go.sum`, `package.json`/`pnpm-lock.yaml`; zero package installs; no credentials or secrets in docs.
-- **Open questions for Product Owner:** listed in `docs/ADR-002-database-and-migrations.md` §9 and `docs/ADR-003-auth-rbac-and-admin-audit.md` §11 (migration runner sign-off, room visibility/private membership, DJ/queue/kick semantics, sign-in methods, guest access, admin capabilities/break-glass, audit/ban retention and export, Supabase plan prerequisites).
-- **Commit SHA / push:** Not embeddable here; recorded in the M001.4a completion report. Docs branch remains local pending approval; **not merged into `main`; not pushed**.
-- **Next gate:** Product Owner approval of ADR-002 and ADR-003 (with answers to open questions), then M001.4b implementation.
+- **Commit SHA / push / merge:** `cb0c2b17005b732a0b757043905dabcd339f64c5`. Fast-forward merged into `main` and pushed to `origin/main`; no PR created.
+- **Decisions D-012/D-013:** **APPROVED** — implemented in M001.4b.
+
+### M001.4b — Database Migrations, Go Migrator, Auth/JWKS, RBAC & Audit Log API
+
+- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (on branch; not merged, not pushed).
+- **Type:** Implementation of ADR-002 and ADR-003.
+- **Branch:** `feat/m001-4b-db-auth-rbac`, started from `main` at `cb0c2b17005b732a0b757043905dabcd339f64c5`.
+- **Commit SHA:** `bdca8f9f914ce461796293d8c8fb826b0be32497` (`feat(server): add database, auth, RBAC & immutable audit log`).
+- **Scope executed (server — `apps/server`):**
+  - `db/migrations/`: removed `.gitkeep`; added forward-only timestamped migrations `20261217000100_initial_schema.sql` (`profiles`, `rooms` public/unlisted, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, `private.schema_migrations`) and `20261217000200_rls_and_audit_immutability.sql` (append-only `admin_audit_logs`, mutation-rejecting triggers, RLS enabled on exposed tables, default-deny revokes for `anon`/`authenticated`).
+  - `apps/server/cmd/migrate`: repo-owned Go migrator CLI (`up`, `status`, `verify`) using pgx/v5, PostgreSQL advisory lock, SHA-256 checksum verification of applied files, single-transaction-per-file execution, never runs on server boot.
+  - `apps/server/internal/db`: pgxpool runtime pool (MaxConns default 6, hard cap 8, MinConns 0, acquire timeout 3s, transaction-pooler-safe, no session state/LISTEN-NOTIFY) and migration pool.
+  - `apps/server/internal/db/store`: profile (ProfileRepository), ban, room, DJ-grant, queue, and audit-log queries; atomic fail-closed writes (state change + audit INSERT in one transaction).
+  - `apps/server/internal/auth`: Supabase asymmetric JWT verification via JWKS (signature, iss, aud, exp, nbf, skew; rejects `alg:none`, HS256, `anon`, `service_role`); role from `profiles.platform_role` + `status='active'` only; 30s single-use opaque WebSocket ticket minting (`Mint`/`Consume`/`Sweep`) delivered in the first `auth:exchange` frame; never in URLs/query strings.
+  - `apps/server/internal/admin`: `/v1/admin/overview`, `/v1/admin/audit-logs`, `/v1/admin/rooms/{code}/close`, `/v1/admin/users/{id}/ban`; Platform Admin RBAC (401 unauthenticated, 403 non-admin); atomic fail-closed audit writes; keyed IP/session hashes (no raw IPs).
+  - `apps/server/internal/server`: wired `POST /v1/auth/ws-ticket` and `/v1/admin/*` routes; auth/admin optional (503 when DB not configured); `/healthz` and `/ws` unchanged.
+  - `apps/server/cmd/marove`: optional DB wiring — ephemeral mode when `DATABASE_URL` absent, fail-closed required in production; background ticket sweep.
+- **Verification evidence (run from `apps/server`):**
+  - `gofmt -l .` → no output (exit `0`).
+  - `go vet ./...` → exit `0`.
+  - `go test -count=1 ./...` → exit `0`; all packages `ok`.
+  - `$env:PATH = 'C:\Users\pc\w64devkit\w64devkit\bin;' + $env:PATH; $env:CGO_ENABLED='1'; go test -race -count=1 ./...` → exit `0`; all packages `ok`, no data races.
+  - `go build ./cmd/marove` and `go build ./cmd/migrate` → exit `0`; binaries removed after build check.
+  - Unit tests: JWT verifier rejects `alg:none`, HS256, expired, wrong iss/aud, `anon`/`service_role`; WS ticket single-use/30s expiry/replay; RBAC 401/403; admin audit store failure fails closed; pool `MaxConns` clamped at hard cap 8; migrator checksum mismatch detection and version ordering.
+- **Not changed (intentional):** zero changes to `apps/web/`; root `.env.example`; `package.json`/`pnpm-lock.yaml`; no `NEXT_PUBLIC_*` server secrets; no credentials or secrets in code/docs.
+- **Dependencies added:** `github.com/jackc/pgx/v5 v5.13.0` (+ pgxpool, pgpassfile, pgservicefile, puddle) in `apps/server/go.mod`/`go.sum`; standard library `crypto/*` for JWKS/RS256/ES256.
+- **Open questions / unverified items:** migrations not yet executed against a live Supabase Postgres instance (verified logically; runner + tests present); `apps/web/` BFF cookie routes and admin UI pending M002.2; Supabase asymmetric JWT/JWKS to be verified live at deploy time.
+- **Commit SHA / push:** Not embeddable here; recorded in this commit. Feature branch remains local pending review; **not merged into `main`; not pushed**.
+- **Next gate:** Independent review of M001.4b, then explicit merge/push authorization; M002.2 web BFF follows.
 
 ## 5. Open Risks and Follow-Ups
 
@@ -256,6 +277,24 @@ git diff --check
 git diff --cached --check
 # Secret-pattern scan over added lines must return 0 matches; confirm docs/ only:
 git diff --cached --name-only
+```
+
+Run from `C:\dev\marove\apps\server` for M001.4b implementation (branch `feat/m001-4b-db-auth-rbac`):
+
+```powershell
+# Required on the bootstrap host so -race can find a working GCC/cc1.
+$env:PATH = 'C:\Users\pc\w64devkit\w64devkit\bin;' + $env:PATH
+$env:CGO_ENABLED = '1'
+
+go version
+gofmt -l .
+go vet ./...
+go test -v -count=1 ./...
+go test -v -race -count=1 ./...
+go build -o marove.exe ./cmd/marove
+go build -o migrate.exe ./cmd/migrate
+git check-ignore -v marove.exe migrate.exe
+Remove-Item .\marove.exe, .\migrate.exe
 ```
 
 Run from `C:\dev\marove\apps\server` for server verification (M001.3, extended in M002.1 on `feat/m002-1-web-sync-room`):
