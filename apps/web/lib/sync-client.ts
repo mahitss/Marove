@@ -1,7 +1,8 @@
-import type { ClockCalibration } from "./ntp";
-import { computeClockSample, selectBestClockSample } from "./ntp";
-import type { PlaybackAction } from "./playback";
+import type { ClockCalibration } from "./ntp.ts";
+import { computeClockSample, selectBestClockSample } from "./ntp.ts";
+import type { PlaybackAction } from "./playback.ts";
 import type {
+  AuthExchangeMessage,
   ClientMessage,
   ErrorMessage,
   PlaybackControlMessage,
@@ -9,20 +10,22 @@ import type {
   RoomStateMessage,
   ServerMessage,
   TimePongMessage,
-} from "./sync-protocol";
+} from "./sync-protocol.ts";
 import {
   CLOCK_PROBE_COUNT,
+  PROTOCOL_TYPES,
   RECONNECT_MAX_ATTEMPTS,
   parseServerMessage,
   reconnectDelayMs,
-} from "./sync-protocol";
-import { isValidYouTubeVideoId } from "./youtube";
+} from "./sync-protocol.ts";
+import { isValidYouTubeVideoId } from "./youtube.ts";
 
 export type SyncStatus =
   | "connecting"
   | "connected"
   | "reconnecting"
-  | "disconnected";
+  | "disconnected"
+  | "auth_required";
 
 export type SyncStatusInfo = {
   attempt: number;
@@ -36,19 +39,50 @@ export type SyncClientCallbacks = {
   onRoomState?: (message: RoomStateMessage) => void;
   onPlaybackSync?: (message: PlaybackSyncMessage) => void;
   onServerError?: (message: ErrorMessage) => void;
+  /** Fired when the server rejects or does not support the auth ticket. */
+  onAuthRequired?: () => void;
 };
 
 export type SyncClientOptions = SyncClientCallbacks & {
   url: string;
   roomId: string;
-  WebSocketImpl?: typeof WebSocket;
+  WebSocketImpl?: WebSocketCtor;
   now?: () => number;
+  /**
+   * Optional opaque WebSocket ticket. When present, it is sent as the first
+   * frame (`auth:exchange`) immediately after the socket opens, before any
+   * room or clock traffic. It is never placed in a URL or query string.
+   */
+  ticket?: string;
 };
+
+/**
+ * Minimal WebSocket-like constructor used by SyncClient. The global
+ * `WebSocket` satisfies this interface, and tests can provide a mock.
+ */
+export interface WebSocketLike {
+  readyState: number;
+  send(data: string): void;
+  close(): void;
+  onopen: (() => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: (() => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+}
+
+export interface WebSocketCtor {
+  new (url: string): WebSocketLike;
+  readonly CONNECTING: number;
+  readonly OPEN: number;
+  readonly CLOSED: number;
+}
 
 /**
  * Typed WebSocket sync client for the MAROVE hub.
  *
  * Responsibilities:
+ * - Optional authenticated first frame: `auth:exchange` with a short-lived
+ *   opaque ticket when `ticket` is provided (guest mode otherwise)
  * - send room:join after session:ready and re-join after reconnects
  * - NTP-style calibration with 3 time:ping probes on every connect
  * - bounded exponential-backoff reconnect on unexpected disconnect
@@ -58,22 +92,28 @@ export class SyncClient {
   private readonly url: string;
   private readonly roomId: string;
   private readonly callbacks: SyncClientCallbacks;
-  private readonly WebSocketImpl: typeof WebSocket;
+  private readonly WebSocketImpl: WebSocketCtor;
   private readonly now: () => number;
+  private readonly ticket: string | null;
 
-  private socket: WebSocket | null = null;
+  private socket: WebSocketLike | null = null;
   private destroyed = false;
   private sessionId: string | null = null;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPings: number[] = [];
   private pingSamples: ClockCalibration[] = [];
+  /** True while waiting for the server to answer an auth:exchange frame. */
+  private awaitingAuth = false;
+  /** True when the server rejected the auth ticket; suppresses reconnect. */
+  private authRejected = false;
 
   constructor(options: SyncClientOptions) {
     this.url = options.url;
     this.roomId = options.roomId;
-    this.WebSocketImpl = options.WebSocketImpl ?? WebSocket;
+    this.WebSocketImpl = options.WebSocketImpl ?? (WebSocket as unknown as WebSocketCtor);
     this.now = options.now ?? (() => Date.now());
+    this.ticket = options.ticket ?? null;
     this.callbacks = {
       onStatus: options.onStatus,
       onSession: options.onSession,
@@ -81,6 +121,7 @@ export class SyncClient {
       onRoomState: options.onRoomState,
       onPlaybackSync: options.onPlaybackSync,
       onServerError: options.onServerError,
+      onAuthRequired: options.onAuthRequired,
     };
   }
 
@@ -101,6 +142,8 @@ export class SyncClient {
     this.sessionId = null;
     this.pendingPings = [];
     this.pingSamples = [];
+    this.awaitingAuth = false;
+    this.authRejected = false;
     const socket = this.socket;
     this.socket = null;
     if (socket) {
@@ -171,9 +214,10 @@ export class SyncClient {
     this.setSession(null);
     this.pendingPings = [];
     this.pingSamples = [];
+    this.awaitingAuth = Boolean(this.ticket);
     this.emitStatus(status, this.reconnectAttempt, null);
 
-    let socket: WebSocket;
+    let socket: WebSocketLike;
     try {
       socket = new this.WebSocketImpl(this.url);
     } catch (error) {
@@ -190,8 +234,16 @@ export class SyncClient {
       if (this.destroyed || this.socket !== socket) {
         return;
       }
-      // The server sends session:ready immediately after the upgrade; the
-      // client waits for it before joining the room or running clock probes.
+      // When authenticated, exchange the ticket as the first frame before any
+      // room or clock traffic. The server replies with session:ready (auth
+      // OK) or error:unauthenticated. Servers that predate auth ignore the
+      // frame with error:unknown_type; we fall back to guest mode below.
+      if (this.ticket) {
+        this.sendMessage({
+          type: PROTOCOL_TYPES.authExchange,
+          ticket: this.ticket,
+        } as AuthExchangeMessage);
+      }
     };
 
     socket.onmessage = (event: MessageEvent) => {
@@ -217,6 +269,11 @@ export class SyncClient {
         return;
       }
       this.socket = null;
+      this.awaitingAuth = false;
+      if (this.authRejected) {
+        // Already reported auth_required; do not schedule reconnect.
+        return;
+      }
       this.setSession(null);
       this.handleDisconnect(event.reason || null);
     };
@@ -225,6 +282,7 @@ export class SyncClient {
   private handleMessage(message: ServerMessage): void {
     switch (message.type) {
       case "session:ready":
+        this.awaitingAuth = false;
         this.reconnectAttempt = 0;
         this.setSession(message.clientId);
         this.emitStatus("connected", 0, null);
@@ -247,8 +305,36 @@ export class SyncClient {
       case "error:forbidden":
         this.callbacks.onServerError?.(message);
         break;
+      case "error:unauthenticated":
+        this.handleAuthError(message);
+        break;
       case "room:left":
         break;
+    }
+  }
+
+  /**
+   * The server rejected the auth ticket (or does not support auth yet).
+   * Surface an auth-required state without scheduling an automatic reconnect;
+   * the app refetches a ticket and recreates the client.
+   */
+  private handleAuthError(message: ErrorMessage): void {
+    this.awaitingAuth = false;
+    this.authRejected = true;
+    this.callbacks.onServerError?.(message);
+    this.callbacks.onAuthRequired?.();
+    this.setSession(null);
+    this.emitStatus("auth_required", this.reconnectAttempt, message.message ?? null);
+    // Close the socket; the app refetches a ticket and recreates the client.
+    // onclose sees authRejected and does not schedule a reconnect.
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // Already closing or closed.
+      }
     }
   }
 
@@ -302,6 +388,7 @@ export class SyncClient {
       return;
     }
     this.clearReconnectTimer();
+    this.awaitingAuth = false;
     this.setSession(null);
     this.reconnectAttempt += 1;
 

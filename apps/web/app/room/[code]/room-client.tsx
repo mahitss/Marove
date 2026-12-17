@@ -32,6 +32,8 @@ function connectionDotClass(status: RoomConnectionStatus): string {
     case "disconnected":
     case "unconfigured":
       return "bg-red-600";
+    default:
+      return "bg-red-600";
   }
 }
 
@@ -47,6 +49,8 @@ function connectionLabel(status: RoomConnectionStatus, attempt: number): string 
       return "Disconnected";
     case "unconfigured":
       return "Sync URL not configured";
+    default:
+      return "Unknown";
   }
 }
 

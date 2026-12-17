@@ -20,8 +20,10 @@ export const PROTOCOL_TYPES = {
   roomState: "room:state",
   playbackControl: "playback:control",
   playbackSync: "playback:sync",
+  authExchange: "auth:exchange",
   error: "error",
   errorForbidden: "error:forbidden",
+  errorUnauthenticated: "error:unauthenticated",
 } as const;
 
 export type SessionReadyMessage = {
@@ -38,7 +40,7 @@ export type TimePongMessage = {
 };
 
 export type ErrorMessage = {
-  type: "error" | "error:forbidden";
+  type: "error" | "error:forbidden" | "error:unauthenticated";
   code?: string;
   message: string;
 };
@@ -77,10 +79,14 @@ export type ServerMessage =
   | RoomLeftMessage
   | RoomStateMessage
   | PlaybackSyncMessage;
-
 export type TimePingMessage = {
   type: "time:ping";
   clientSentAt: number;
+};
+
+export type AuthExchangeMessage = {
+  type: "auth:exchange";
+  ticket: string;
 };
 
 export type RoomJoinMessage = {
@@ -101,6 +107,7 @@ export type PlaybackControlMessage = {
 };
 
 export type ClientMessage =
+  | AuthExchangeMessage
   | TimePingMessage
   | RoomJoinMessage
   | RoomLeaveMessage
@@ -269,15 +276,13 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return message;
     }
     case PROTOCOL_TYPES.error:
-    case PROTOCOL_TYPES.errorForbidden: {
+    case PROTOCOL_TYPES.errorForbidden:
+    case PROTOCOL_TYPES.errorUnauthenticated: {
       if (typeof decoded.message !== "string") {
         return null;
       }
       const message: ErrorMessage = {
-        type:
-          decoded.type === PROTOCOL_TYPES.errorForbidden
-            ? "error:forbidden"
-            : "error",
+        type: decoded.type as ErrorMessage["type"],
         message: decoded.message,
       };
       if (typeof decoded.code === "string" && decoded.code.length > 0) {

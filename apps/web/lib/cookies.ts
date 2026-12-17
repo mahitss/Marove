@@ -1,0 +1,84 @@
+const SESSION_COOKIE_NAME = "marove_session";
+
+/**
+ * Whether the app is running in a production environment.
+ * Secure cookies are only set in production so localhost development over
+ * plain HTTP keeps working. Accepts an optional environment record for
+ * testing without mutating process.env.
+ */
+export function isProduction(nodeEnv: string | undefined = process.env.NODE_ENV): boolean {
+  return nodeEnv === "production";
+}
+
+export interface SessionCookiePayload {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number; // epoch milliseconds
+}
+
+/**
+ * Reads the MAROVE session cookie from a cookie-store-like object.
+ * Returns null when absent or malformed. Never returns the raw token to
+ * callers beyond the structured payload they asked for.
+ */
+export function readSessionCookie(
+  get: (name: string) => string | undefined,
+): SessionCookiePayload | null {
+  const raw = get(SESSION_COOKIE_NAME);
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.accessToken === "string" &&
+      parsed.accessToken.length > 0
+    ) {
+      return parsed as SessionCookiePayload;
+    }
+  } catch {
+    // Malformed cookie — treat as absent.
+  }
+  return null;
+}
+
+/**
+ * Writes the MAROVE session cookie with safe flags:
+ * - HttpOnly: never readable by browser JavaScript
+ * - SameSite=Lax: CSRF protection for same-site navigations
+ * - Secure: production only (localhost dev over HTTP keeps working)
+ * - Path=/ : sent to the same-origin BFF and /api routes
+ */
+export function writeSessionCookie(
+  set: (name: string, value: string, options: Record<string, unknown>) => void,
+  payload: SessionCookiePayload,
+  maxAgeSeconds?: number,
+): void {
+  const options: Record<string, unknown> = {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    secure: isProduction(),
+  };
+  if (maxAgeSeconds !== undefined && Number.isFinite(maxAgeSeconds)) {
+    options.maxAge = maxAgeSeconds;
+  }
+  set(SESSION_COOKIE_NAME, JSON.stringify(payload), options);
+}
+
+/**
+ * Clears the MAROVE session cookie by expiring it immediately.
+ */
+export function clearSessionCookie(
+  set: (name: string, value: string, options: Record<string, unknown>) => void,
+): void {
+  set(SESSION_COOKIE_NAME, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    secure: isProduction(),
+    maxAge: 0,
+  });
+}

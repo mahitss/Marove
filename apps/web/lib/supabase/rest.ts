@@ -1,0 +1,234 @@
+export interface SupabaseUser {
+  id: string;
+  email: string | null;
+  raw_user_meta_data?: Record<string, unknown> | null;
+}
+
+export interface SupabaseProfile {
+  platformRole?: string;
+  displayName?: string;
+  status?: string;
+}
+
+/**
+ * Base URL of the Supabase project, without trailing slash.
+ * NEXT_PUBLIC_SUPABASE_URL is client-visible by design and is not a secret.
+ */
+export function supabaseBaseUrl(): string | null {
+  const raw = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!raw) {
+    return null;
+  }
+  return raw.replace(/\/$/, "");
+}
+
+/**
+ * Supabase anon (publishable) key. Client-visible by design; RLS constrains
+ * what browser-derived access can do. Never a secret.
+ */
+export function supabaseAnonKey(): string | null {
+  return process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? null;
+}
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(supabaseBaseUrl() && supabaseAnonKey());
+}
+
+function authUserEndpoint(): string | null {
+  const base = supabaseBaseUrl();
+  if (!base) {
+    return null;
+  }
+  return `${base}/auth/v1/user`;
+}
+
+function tokenEndpoint(): string | null {
+  const base = supabaseBaseUrl();
+  if (!base) {
+    return null;
+  }
+  return `${base}/auth/v1/token`;
+}
+
+function logoutEndpoint(): string | null {
+  const base = supabaseBaseUrl();
+  if (!base) {
+    return null;
+  }
+  return `${base}/auth/v1/logout`;
+}
+
+function profilesEndpoint(): string | null {
+  const base = supabaseBaseUrl();
+  if (!base) {
+    return null;
+  }
+  return `${base}/rest/v1/profiles`;
+}
+
+function headers(accessToken: string): Record<string, string> {
+  const key = supabaseAnonKey();
+  const record: Record<string, string> = {
+    apikey: key ?? "",
+    Authorization: `Bearer ${accessToken}`,
+  };
+  if (!key) {
+    delete record.apikey;
+  }
+  return record;
+}
+
+/**
+ * Verifies a Supabase access JWT by calling Supabase's /auth/v1/user.
+ * Returns the user record on success, or an error string on failure.
+ * The raw token is never logged or returned to the browser.
+ */
+export async function verifySupabaseUser(
+  accessToken: string,
+): Promise<{ user: SupabaseUser } | { error: string }> {
+  const endpoint = authUserEndpoint();
+  if (!endpoint) {
+    return { error: "supabase_not_configured" };
+  }
+  try {
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: headers(accessToken),
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      return {
+        error: `supabase_user_verification_failed:${response.status}`,
+      };
+    }
+    const user = (await response.json()) as SupabaseUser;
+    if (!user || !user.id) {
+      return { error: "supabase_user_verification_failed:no_user" };
+    }
+    return { user };
+  } catch (error) {
+    return {
+      error: `supabase_user_verification_failed:${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/**
+ * Signs in with email + password via Supabase's password grant endpoint.
+ * Returns session tokens on success; the caller is responsible for storing
+ * them in an HttpOnly cookie (never exposed to browser JavaScript).
+ */
+export async function signInWithPassword(
+  email: string,
+  password: string,
+): Promise<{ session: { accessToken: string; refreshToken: string; expiresIn: number } } | { error: string }> {
+  const endpoint = tokenEndpoint();
+  if (!endpoint) {
+    return { error: "supabase_not_configured" };
+  }
+  try {
+    const response = await fetch(`${endpoint}?grant_type=password`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: supabaseAnonKey() ?? "",
+      },
+      body: JSON.stringify({ email, password }),
+      cache: "no-store",
+    });
+    const payload = (await response.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      error?: string;
+      error_description?: string;
+      msg?: string;
+    };
+    const accessToken = payload.access_token;
+    const expiresInRaw = payload.expires_in;
+    if (!accessToken) {
+      return {
+        error: payload.error ?? payload.msg ?? `supabase_sign_in_failed:${response.status}`,
+      };
+    }
+    return {
+      session: {
+        accessToken,
+        refreshToken: payload.refresh_token ?? "",
+        expiresIn:
+          typeof expiresInRaw === "number" && Number.isFinite(expiresInRaw)
+            ? expiresInRaw
+            : 3600,
+      },
+    };
+  } catch (error) {
+    return {
+      error: `supabase_sign_in_failed:${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/**
+ * Signs out the Supabase session for the given access token (best effort).
+ */
+export async function signOutSupabase(accessToken: string): Promise<void> {
+  const endpoint = logoutEndpoint();
+  if (!endpoint) {
+    return;
+  }
+  try {
+    await fetch(endpoint, {
+      method: "POST",
+      headers: headers(accessToken),
+      cache: "no-store",
+    });
+  } catch {
+    // Best effort; the local cookie is cleared regardless.
+  }
+}
+
+/**
+ * Reads the authenticated user's profile (platform_role, display_name, status)
+ * via Supabase PostgREST. RLS ensures only the requesting user's own row is
+ * readable; the userId is derived from the verified token, never from the
+ * browser, so there is no IDOR surface.
+ */
+export async function getProfile({
+  accessToken,
+  userId,
+}: {
+  accessToken: string;
+  userId: string;
+}): Promise<SupabaseProfile | { error: string }> {
+  const endpoint = profilesEndpoint();
+  if (!endpoint) {
+    return { error: "supabase_not_configured" };
+  }
+  try {
+    const response = await fetch(
+      `${endpoint}?select=platform_role,display_name,status&id=eq.${encodeURIComponent(userId)}`,
+      {
+        method: "GET",
+        headers: headers(accessToken),
+        cache: "no-store",
+      },
+    );
+    if (!response.ok) {
+      return { error: `supabase_profile_failed:${response.status}` };
+    }
+    const payload = (await response.json()) as SupabaseProfile[];
+    const row = payload?.[0];
+    if (!row) {
+      return { error: "supabase_profile_failed:no_row" };
+    }
+    return {
+      platformRole: row.platformRole,
+      displayName: row.displayName,
+      status: row.status,
+    };
+  } catch (error) {
+    return {
+      error: `supabase_profile_failed:${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}

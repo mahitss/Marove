@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getSyncEnv } from "./env";
 import type { ClockCalibration } from "./ntp";
 import type { PlaybackAction, PlaybackState } from "./playback";
-import { SyncClient, type SyncStatus } from "./sync-client";
+import { SyncClient } from "./sync-client";
 import type {
   ErrorMessage,
   PlaybackSyncMessage,
@@ -17,7 +17,8 @@ export type RoomConnectionStatus =
   | "connected"
   | "reconnecting"
   | "disconnected"
-  | "unconfigured";
+  | "unconfigured"
+  | "auth_required";
 
 export type SyncRoomSnapshot = {
   status: RoomConnectionStatus;
@@ -32,6 +33,8 @@ export type SyncRoomSnapshot = {
   playback: PlaybackState | null;
   calibration: ClockCalibration | null;
   serverError: ErrorMessage | null;
+  /** Whether the session is authenticated (ticket exchanged) vs guest. */
+  authenticated: boolean;
 };
 
 const INITIAL_SNAPSHOT: SyncRoomSnapshot = {
@@ -44,7 +47,10 @@ const INITIAL_SNAPSHOT: SyncRoomSnapshot = {
   playback: null,
   calibration: null,
   serverError: null,
+  authenticated: false,
 };
+
+const WS_TICKET_PATH = "/api/auth/ws-ticket";
 
 export type SyncRoomController = {
   snapshot: SyncRoomSnapshot;
@@ -59,6 +65,11 @@ export type SyncRoomController = {
 /**
  * React adapter around SyncClient. Creates one client per room ID and tears it
  * down (socket.close + timers cleared) on unmount or room change.
+ *
+ * When the browser holds an authenticated session, a short-lived opaque WS
+ * ticket is fetched from the BFF (/api/auth/ws-ticket) and exchanged as the
+ * first WebSocket frame. When unauthenticated, the client connects as a
+ * read-only guest.
  */
 export function useSyncRoom(roomId: string | null): SyncRoomController {
   const [snapshot, setSnapshot] = useState<SyncRoomSnapshot>(INITIAL_SNAPSHOT);
@@ -72,8 +83,6 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
     let disposed = false;
     const env = getSyncEnv();
     if (!env.ok) {
-      // Resolve outside the synchronous effect body to avoid cascading
-      // renders; the initial snapshot already reads "connecting".
       Promise.resolve().then(() => {
         if (!disposed) {
           setSnapshot({
@@ -88,75 +97,155 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       };
     }
 
-    const client = new SyncClient({
-      url: env.syncUrl,
-      roomId,
-      onStatus: (status: SyncStatus, info) => {
-        setSnapshot((previous) => ({
-          ...previous,
-          status,
-          reconnectAttempt: info.attempt,
-          statusReason: info.reason,
-        }));
-      },
-      onSession: (clientId) => {
-        setSnapshot((previous) => ({
-          ...previous,
-          sessionId: clientId,
-          // Host status is derived only from the current live session ID
-          // against a fresh server room:state snapshot. Drop any calibration
-          // from the previous connection so the badge re-calibrates honestly.
-          roomState: null,
-          calibration: clientId ? previous.calibration : null,
-          serverError: clientId ? null : previous.serverError,
-        }));
-      },
-      onCalibration: (calibration) => {
-        setSnapshot((previous) => ({ ...previous, calibration }));
-      },
-      onRoomState: (message: RoomStateMessage) => {
-        setSnapshot((previous) => ({
-          ...previous,
-          roomState: message,
-          playback: message.playback,
-        }));
-      },
-      onPlaybackSync: (message: PlaybackSyncMessage) => {
-        const playback: PlaybackState = {
-          action: message.action,
-          position: message.position,
-          startAtServerTs: message.startAtServerTs,
-        };
-        if (message.videoId) {
-          playback.videoId = message.videoId;
-        }
-        setSnapshot((previous) => ({
-          ...previous,
-          playback,
-          roomState: previous.roomState
-            ? {
-                ...previous.roomState,
-                revision: Math.max(
-                  previous.roomState.revision,
-                  message.revision,
-                ),
-                playback,
-              }
-            : previous.roomState,
-        }));
-      },
-      onServerError: (error: ErrorMessage) => {
-        setSnapshot((previous) => ({ ...previous, serverError: error }));
-      },
-    });
+    let currentClient: SyncClient | null = null;
 
-    clientRef.current = client;
-    client.start();
+    async function init(): Promise<void> {
+      if (disposed) {
+        return;
+      }
+      const ticket = await fetchTicket();
+      createClient(ticket ?? null);
+    }
+
+    function createClient(ticket: string | null): void {
+      if (disposed) {
+        return;
+      }
+      // Tear down any previous client (e.g. after an auth-required retry).
+      if (currentClient) {
+        currentClient.destroy();
+        if (clientRef.current === currentClient) {
+          clientRef.current = null;
+        }
+      }
+      const client = new SyncClient({
+        url: (env as { ok: true; syncUrl: string }).syncUrl,
+        roomId: roomId!,
+        ticket: ticket ?? undefined,
+        onStatus: (status, info) => {
+          setSnapshot((previous) => ({
+            ...previous,
+            status,
+            reconnectAttempt: info.attempt,
+            statusReason: info.reason,
+          }));
+        },
+        onSession: (clientId) => {
+          setSnapshot((previous) => ({
+            ...previous,
+            sessionId: clientId,
+            roomState: null,
+            calibration: clientId ? previous.calibration : null,
+            serverError: clientId ? null : previous.serverError,
+            authenticated: clientId !== null && ticket !== null,
+          }));
+        },
+        onCalibration: (calibration) => {
+          setSnapshot((previous) => ({ ...previous, calibration }));
+        },
+        onRoomState: (message: RoomStateMessage) => {
+          setSnapshot((previous) => ({
+            ...previous,
+            roomState: message,
+            playback: message.playback,
+          }));
+        },
+        onPlaybackSync: (message: PlaybackSyncMessage) => {
+          const playback: PlaybackState = {
+            action: message.action,
+            position: message.position,
+            startAtServerTs: message.startAtServerTs,
+          };
+          if (message.videoId) {
+            playback.videoId = message.videoId;
+          }
+          setSnapshot((previous) => ({
+            ...previous,
+            playback,
+            roomState: previous.roomState
+              ? {
+                  ...previous.roomState,
+                  revision: Math.max(
+                    previous.roomState.revision,
+                    message.revision,
+                  ),
+                  playback,
+                }
+              : previous.roomState,
+          }));
+        },
+        onServerError: (error: ErrorMessage) => {
+          setSnapshot((previous) => ({ ...previous, serverError: error }));
+        },
+        onAuthRequired: () => {
+          // The ticket was rejected or the server does not support auth yet.
+          // Re-fetch a fresh ticket; if the browser is unauthenticated, fall
+          // back to read-only guest mode.
+          setSnapshot((previous) => ({
+            ...previous,
+            status: "auth_required",
+            authenticated: false,
+          }));
+          void handleAuthRequired();
+        },
+      });
+
+      clientRef.current = client;
+      currentClient = client;
+      client.start();
+    }
+
+    async function fetchTicket(): Promise<string | null> {
+      try {
+        const response = await fetch(WS_TICKET_PATH, {
+          method: "POST",
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        });
+        if (response.status === 401) {
+          return null; // unauthenticated → guest mode
+        }
+        if (!response.ok) {
+          return null; // sync service issue → guest mode
+        }
+        const payload = await response.json();
+        if (
+          payload &&
+          typeof payload === "object" &&
+          typeof (payload as { ticket?: unknown }).ticket === "string"
+        ) {
+          return (payload as { ticket: string }).ticket;
+        }
+        return null;
+      } catch {
+        return null; // network issue → guest mode
+      }
+    }
+
+    async function handleAuthRequired(): Promise<void> {
+      if (disposed) {
+        return;
+      }
+      const ticket = await fetchTicket();
+      if (disposed) {
+        return;
+      }
+      if (ticket === null) {
+        // Still unauthenticated → guest mode; recreate client without ticket.
+        createClient(null);
+        return;
+      }
+      createClient(ticket);
+    }
+
+    init();
 
     return () => {
       disposed = true;
-      client.destroy();
-      if (clientRef.current === client) {
+      if (currentClient) {
+        currentClient.destroy();
+      }
+      if (clientRef.current === currentClient) {
         clientRef.current = null;
       }
     };
