@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-17 (M001.2)
+- **Last updated:** 2026-12-17 (M001.3)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA is recorded in the M001.2 completion report and can be appended in the next documentation update.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA (`1228ae7…`) is recorded below after approval/merge. The M001.3 commit SHA is recorded in the M001.3 completion report and can be appended in the next documentation update.
 
 ## 1. Current Repository State
 
@@ -12,27 +12,28 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M001.1, commit `98108b8587c0e632a1f85eba0b4605428e3175e3` (pushed to `origin/main`) |
-| Active working branch | `feat/m001-2-web-scaffold` (created from `main` at `98108b8`) |
+| Approved baseline on `main` | M001.2, commit `1228ae79370b3f91add623bd90d4e8b0e94b08bd` (pushed to `origin/main`) |
+| Active working branch | `feat/m001-3-go-sync-hub` (created from `main` at `1228ae7`) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `98108b8587c0e632a1f85eba0b4605428e3175e3` — unchanged by M001.2 |
-| Current milestone | M001.2 — Next.js 16.5.2 web scaffold and UI foundation; implemented locally, awaiting independent review |
-| Next gated implementation milestone | M001.3 — Go sync server foundation (not started; Go 1.27.5 upgrade required first) |
+| Remote `main` | `1228ae79370b3f91add623bd90d4e8b0e94b08bd` — unchanged by M001.3 |
+| Current milestone | M001.3 — Go sync server foundation; implemented locally, awaiting independent review |
+| Next gated implementation milestone | M001.4 — database schema, migrations, and RLS (blocked on database tooling/driver decisions; see R-006) |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
 
-Verified during M001.0 discovery on the bootstrap host (2026-12-17); unchanged except where noted:
+Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated where noted:
 
 | Tool | Verified output / version | Notes |
 |---|---|---|
-| Go | `go version go1.27.0 windows/amd64` | **Below approved Go 1.27.5.** Upgrade queued before M001.3. |
+| Go | Global: `go version go1.27.0 windows/amd64`; inside `apps/server`: `go version go1.27.5 windows/amd64` | **Module uses approved Go 1.27.5.** `apps/server/go.mod` declares `go 1.27.5`; with `GOTOOLCHAIN=auto` (default) Go automatically selects the official `go1.27.5` toolchain from the module cache. The system-wide Go install remains `1.27.0`; a system-level upgrade requires admin/approval and was not performed. See R-001. |
+| GCC (race detector only) | `gcc.exe (GCC) 16.2.0` from `C:\Users\pc\w64devkit\w64devkit\bin` | Needed for `CGO_ENABLED=1 go test -race` on Windows. The default `C:\Users\pc\.cargo\bin\gcc.exe` shim on this host fails with `cannot execute 'cc1'`; prepend the w64devkit `bin` directory to `PATH` for race tests. |
 | Node.js | `v24.11.0` | Matches `.nvmrc`; used for M001.2 web scaffold. |
 | npm | `11.6.1` | Present; not the approved package manager. |
 | pnpm | `12.18.0` | Approved package manager; pinned in `apps/web/package.json` (`packageManager`) and lockfile. |
 | Corepack | `0.34.0` | Present. |
 | Git | `git version 2.52.0.windows.1` | Author identity configured globally. Repository uses `main`. |
-| GitHub CLI | Authenticated as `mahitss` (HTTPS) | Token scopes include `repo`; used for M001.1 remote verification/push. |
+| GitHub CLI | Authenticated as `mahitss` (HTTPS) | Token scopes include `repo`; used for M001.1 remote verification/push and M001.2 merge/push verification. |
 | Supabase CLI | Not installed | Decide migration tooling before M001.4. |
 | `psql` | Not installed | Decide migration tooling before M001.4. |
 
@@ -42,13 +43,14 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); unchanged e
 |---|---|---|
 | D-001 | Relocate the workspace from OneDrive to `C:\dev\marove`; do not touch `C:\Users\pc\OneDrive\Desktop\Marove`. | Approved — executed in M001.1 |
 | D-002 | Use `pnpm@12.18.0` as the package manager. | Approved — implemented in M001.2 (`packageManager` field + `apps/web/pnpm-lock.yaml`) |
-| D-003 | Target Go `1.27.5`; upgrade local Go from `1.27.0` before M001.3. | Approved — queued |
+| D-003 | Target Go `1.27.5`; upgrade local Go from `1.27.0` before M001.3. | Approved — M001.3 module pins `go 1.27.5` and resolves it via `GOTOOLCHAIN=auto`; system-wide global upgrade from `1.27.0` still pending (R-001) |
 | D-004 | Initial push to `origin main` is approved for M001.1. | Approved — executed |
 | D-005 | M001.1 is baseline-only: exactly 13 files, zero application code, zero scaffolds, zero Go module, zero SQL migrations, zero third-party packages, zero lockfiles. | Approved — executed in M001.1; APPROVED at SHA `98108b8587c0e632a1f85eba0b4605428e3175e3` |
 | D-006 | Omit `LICENSE`; licensing is a separate Product Owner decision. | Approved — open decision |
 | D-007 | Stack: Next.js 16.5.2 + pnpm 12.18.0 on Vercel Hobby; Go 1.27.5 + `net/http` + `github.com/coder/websocket` v1.8.16 on Render Free; Supabase Free PostgreSQL in `db/migrations`; YouTube IFrame Player API client-side. | Approved — recorded in ADR-001 |
-| D-008 | Security baseline: pre-upgrade exact Origin middleware + exact `OriginPatterns`; server-side RBAC; `.gitignore` first; public-repo secret rule; RLS defense-in-depth; immutable admin audit logging. | Approved — documented in THREAT-MODEL; enforced in later gates |
-| D-009 | M001.2 web foundation: Next.js 16.5.2 App Router under `apps/web` with self-contained pnpm 12.18.0 lockfile; Tailwind CSS v4 + shadcn/ui (`base-nova`, neutral tokens) restyled to a light-only `#ffffff` theme; static landing shell with honest offline status and static `/health` route; `poweredByHeader: false` plus baseline response headers. No backend, auth, YouTube, WebSocket client, or `/admin` code. | Implemented on `feat/m001-2-web-scaffold` — awaiting independent review |
+| D-008 | Security baseline: pre-upgrade exact Origin middleware + exact `OriginPatterns`; server-side RBAC; `.gitignore` first; public-repo secret rule; RLS defense-in-depth; immutable admin audit logging. | Approved — documented in THREAT-MODEL; Origin controls implemented and tested in M001.3; RBAC/RLS/audit controls remain for later gates |
+| D-009 | M001.2 web foundation: Next.js 16.5.2 App Router under `apps/web` with self-contained pnpm 12.18.0 lockfile; Tailwind CSS v4 + shadcn/ui (`base-nova`, neutral tokens) restyled to a light-only `#ffffff` theme; static landing shell with honest offline status and static `/health` route; `poweredByHeader: false` plus baseline response headers. No backend, auth, YouTube, WebSocket client, or `/admin` code. | **APPROVED** — merged into `main` at `1228ae79370b3f91add623bd90d4e8b0e94b08bd`, pushed to `origin/main` |
+| D-010 | M001.3 Go sync server foundation: standalone `apps/server` module on `feat/m001-3-go-sync-hub` using Go 1.27.5 and only `github.com/coder/websocket` v1.8.16 beyond the standard library; fail-closed `APP_ENV`/`PORT`/`ALLOWED_ORIGINS` config; exact pre-upgrade Origin middleware + exact `OriginPatterns` defense-in-depth with `InsecureSkipVerify: false`; minimal `GET /healthz`; Origin-protected `GET /ws`; `time:ping`/`time:pong`; on-demand rooms with first-joiner temporary host; host-only `playback:control` → scheduled `playback:sync`; bounded queues, strict read limit, empty-room cleanup, and SIGINT/SIGTERM graceful shutdown. No changes to `apps/web/` or `db/migrations/`; no compiled binaries committed. | Implemented on `feat/m001-3-go-sync-hub` — awaiting independent review |
 
 ## 4. Milestone Log
 
@@ -77,8 +79,9 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); unchanged e
 
 ### M001.2 — Next.js 16.5.2 Web Scaffold & UI Foundation
 
-- **Status:** `IMPLEMENTED` / locally `VERIFIED` — **AWAITING INDEPENDENT REVIEW** (not merged, not pushed).
+- **Status:** **APPROVED** — approval recorded in the M001.3 directive; merged into `main` and pushed.
 - **Branch:** `feat/m001-2-web-scaffold`, started from `main` at `98108b8587c0e632a1f85eba0b4605428e3175e3`.
+- **Commit SHA / push / merge:** `1228ae79370b3f91add623bd90d4e8b0e94b08bd` (`feat(web): scaffold Next.js 16.5.2 web foundation`). Pushed to `origin/feat/m001-2-web-scaffold`, fast-forward merged into `main`, and `main` pushed to `origin/main`; no PR was created. Remote state verified: local `main`, `origin/main`, `origin/feat/m001-2-web-scaffold`, and local `feat/m001-2-web-scaffold` all point to `1228ae7` at approval time.
 - **Scope executed:**
   - Created feature branch and removed `apps/web/.gitkeep`.
   - Scaffolded `apps/web` with `create-next-app@16.5.2` (`--ts --tailwind --eslint --app --empty --use-pnpm --disable-git`), using root `app/` (no `src/`), App Router, TypeScript strict mode, Tailwind CSS v4, ESLint.
@@ -102,19 +105,56 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); unchanged e
   - Ignore verification: `apps/web/.env.local`, `apps/web/node_modules`, and `apps/web/.next` all ignored (via `apps/web/.gitignore` plus root `.gitignore`).
   - `pnpm peers check` reports ESLint 10.17.0 outside the declared peer ranges of `eslint-plugin-import@2.32.0`, `eslint-plugin-jsx-a11y@6.10.2`, and `eslint-plugin-react@7.37.5`; ESLint 9 is deprecated upstream, so supported ESLint 10.17.0 (official scaffold pin) is retained and lint passes. Tracked as R-012.
 - **Not changed (intentional):** `apps/server/`, `db/migrations/`, global `.env.example`; no backend, auth, YouTube IFrame player, WebSocket client, `/admin` route, SQL migration, or deployment.
-- **Commit SHA / push:** Not embeddable here; recorded in the M001.2 completion report. Feature branch remains local pending review; **not merged into `main`; not pushed** (push not explicitly authorized).
-- **Next gate:** M001.2 independent review, then explicit merge/push authorization. M001.3 requires Go `1.27.5` upgrade first.
+- **Next gate:** M001.3 implementation (completed locally on `feat/m001-3-go-sync-hub`; awaiting independent review).
+
+### M001.3 — Go Sync Server Foundation
+
+- **Status:** `IMPLEMENTED` / locally `VERIFIED` — **AWAITING INDEPENDENT REVIEW** (not merged, not pushed).
+- **Branch:** `feat/m001-3-go-sync-hub`, started from `main` at `1228ae79370b3f91add623bd90d4e8b0e94b08bd`.
+- **Go toolchain note:** `apps/server/go.mod` declares `go 1.27.5`. Inside `apps/server`, `go version` reports `go version go1.27.5 windows/amd64` and `go env GOVERSION` reports `go1.27.5` because `GOTOOLCHAIN=auto` automatically fetches the official Go 1.27.5 toolchain into the user module cache (`GOROOT` under `C:\Users\pc\go\pkg\mod\golang.org\toolchain@v0.0.1-go1.27.5.windows-amd64`). The system-wide `go version` outside the module remains `go1.27.0 windows/amd64`; no admin/system-level Go upgrade was performed. See R-001.
+- **Scope executed:**
+  - Removed `apps/server/.gitkeep`; added self-contained Go module `github.com/mahitss/Marove/apps/server` with only `github.com/coder/websocket v1.8.16` beyond the standard library.
+  - `internal/config`: fail-closed `Load`/`LoadFrom` for `APP_ENV` (`development`/`production` only), `PORT` (default `8080`, integer `1..65535`), and `ALLOWED_ORIGINS` (required, comma-separated, non-empty, normalized, duplicate-free).
+  - `internal/security`: exact-origin normalization and policy. Rejects empty/missing origins, wildcards/glob metacharacters, credentials, paths, queries, fragments, bracketed IPv6 literals, invalid labels/ports, `http://` in production, and non-loopback `http://` in development. Requires exactly one `Origin` header and exact allowlist match in a pre-upgrade middleware returning `403` JSON `{"error":"origin_not_allowed"}`. Passes the same exact allowlist as `OriginPatterns` defense-in-depth; never trusts `Host` or `X-Forwarded-Host`.
+  - `internal/hub`: concurrency-safe in-memory hub and protocol with `session:ready`, `time:ping` → `time:pong` (`clientSentAt`, `serverRecvAt`, `serverSentAt` Unix ms), `room:join` / `room:leave` / `room:left` / `room:state`, host-authorized `playback:control` (`play|pause|seek`, finite non-negative float64 `position`) → broadcast `playback:sync` scheduled `250ms` ahead in `startAtServerTs`, and `error:forbidden` for non-host control attempts. Connection-bound identity ignores client-supplied sender/host/role fields. Enforces `SetReadLimit(4096)`, bounded per-client send queue (`32`), `5s` write timeout, room-ID validation, automatic host promotion on host disconnect, automatic deletion of empty rooms, and `CloseAll` for shutdown.
+  - `internal/server`: wires `GET /healthz` (minimal `{"status":"ok"}` + `no-store` + `nosniff`) and Origin-protected `GET /ws`, calling `websocket.Accept` with exact `OriginPatterns` and `InsecureSkipVerify: false`.
+  - `cmd/marove`: validates config and policy at startup, logs with `slog`, handles `SIGINT`/`SIGTERM` via `signal.NotifyContext`, closes active WebSockets, and performs bounded `5s` graceful HTTP shutdown.
+  - Tests added in `internal/config`, `internal/security`, `internal/hub`, `internal/server`, and `cmd/marove`, including an end-to-end `run(ctx, logger)` serve + graceful-shutdown test with a live WebSocket.
+- **Dependency evidence:** `go list -m all` → only `github.com/mahitss/Marove/apps/server` and `github.com/coder/websocket v1.8.16`. `go.sum` contains only the two `coder/websocket v1.8.16` checksum lines. No `gorilla/websocket`, `x/net/websocket`, third-party router, or secrets.
+- **Verification evidence (run from `apps/server` with Go 1.27.5):**
+  - `gofmt -l .` → no output (exit `0`).
+  - `go vet ./...` → no output (exit `0`).
+  - `go test -v -count=1 ./...` → exit `0`; 33 top-level tests and 167 subtests passed, 0 failed; all 5 packages `ok`.
+  - `$env:PATH = 'C:\Users\pc\w64devkit\w64devkit\bin;' + $env:PATH; $env:CGO_ENABLED='1'; go test -v -race -count=1 ./...` → exit `0`; same 33 top-level tests and 167 subtests passed, 0 failed, no data races reported; all 5 packages `ok`.
+  - `go build -o marove.exe ./cmd/marove` → exit `0`; binary built (`10,972,160` bytes); removed after smoke testing (`Test-Path .\marove.exe` → `False`).
+  - `git check-ignore -v marove.exe` → `.gitignore:74:*.exe` (exit `0`).
+  - Process smoke (production config, `ALLOWED_ORIGINS=https://app.example.com`): `/healthz` → `200`, body `{"status":"ok"}`, `Cache-Control: no-store`; `/ws` with `Origin: https://evil.example` → `403`; missing `ALLOWED_ORIGINS` at startup → exit `1` with `invalid configuration` error.
+- **Required security test coverage:**
+  - Missing/empty/wildcard/malformed `ALLOWED_ORIGINS` and production `http://` fail startup: `internal/config` validation tests + `cmd/marove` `TestRunFailsClosedOnInvalidConfig`.
+  - Attacker/missing/deceptive suffix+subdomain origins rejected pre-upgrade: `internal/server` `TestWebSocketRejectsDisallowedOriginsBeforeUpgrade` (20 rejected-origin cases, each asserting `403`, denial JSON, no `Upgrade`/`Sec-WebSocket-Accept` headers), `TestPlainHTTPRequestToWSRejectedByOriginMiddleware` (proves middleware runs before `websocket.Accept`), and `internal/security` middleware/policy tests.
+  - Exact allowed origin accepted: `TestWebSocketAcceptsExactAllowedOrigin` (`101 Switching Protocols`, `session:ready`, initial `room:state`).
+  - Two concurrent clients joining the same room receive consistent `room:state`: `internal/hub` `TestConcurrentJoinReceivesConsistentRoomState`.
+  - Non-host `playback:control` receives `error:forbidden` (including forged `senderId`/`hostId`/`host`/`role` claims) and no broadcast/revision change: `TestNonHostPlaybackControlForbidden`.
+  - Host `playback:control` broadcasts scheduled `playback:sync` for `play`, `pause`, and `seek` with `startAtServerTs = serverNow + 250ms`: `TestHostPlaybackControlBroadcastsScheduledSync`.
+  - `time:ping` returns valid `time:pong` with echoed `clientSentAt` and ordered `serverRecvAt`/`serverSentAt` Unix ms: `TestTimePingReturnsValidPong`.
+  - Disconnect leaves zero room entries and deletes empty rooms; host disconnect promotes remaining member; shutdown closes clients and cleans rooms: `TestDisconnectDeletesEmptyRoom`, `TestHostDisconnectPromotesRemainingMember`, `TestCloseAllDisconnectsClientsAndCleansRooms`.
+  - Strict read limit closes oversized messages and cleans up membership: `TestOversizedMessageClosedAndCleanedUp` (`StatusMessageTooBig`).
+  - `OriginPatterns` exact and `InsecureSkipVerify == false`: `TestAcceptOptionsUseExactOriginPatternsWithoutInsecureSkipVerify`.
+  - Graceful shutdown via `run(ctx, logger)`: `cmd/marove` `TestRunServesAndShutsDownGracefully` (live `/healthz`, WebSocket `session:ready`, context cancellation, bounded completion, active WebSocket closed).
+- **Not changed (intentional):** `apps/web/`, `db/migrations/`, root `.env.example`; no database/persistence, authentication/session provider, full RBAC, YouTube player, browser WebSocket client, rate limiting, deployment, or compiled binaries.
+- **Commit SHA / push:** Not embeddable here; recorded in the M001.3 completion report. Feature branch remains local pending independent review; **not merged into `main`; not pushed**.
+- **Next gate:** Independent review of M001.3, then explicit merge/push authorization. M001.4 requires the database tooling/driver decision (R-006) and migration workflow.
 
 ## 5. Open Risks and Follow-Ups
 
 | ID | Risk / follow-up | Severity | Owner / trigger | Status |
 |---|---|---|---|---|
-| R-001 | Local Go is `1.27.0`; approved server toolchain is `1.27.5`. | Medium | Upgrade before M001.3; verify `go version`. | Queued |
-| R-002 | OneDrive workspace sync conflicts and `.git`/build locking risk. | Mitigated | Relocated to `C:\dev\marove`; original OneDrive folder untouched. | Closed for now |
+| R-001 | Global Go install is `1.27.0`; approved server toolchain is `1.27.5`. | Medium | System-wide upgrade requires admin/approval; module commands already resolve Go 1.27.5 automatically. | **Mitigated in-module for M001.3** (`go.mod` `go 1.27.5` + `GOTOOLCHAIN=auto`); system-wide upgrade pending |
+| R-002 | OneDrive workspace sync conflicts and `.git`/build locking risk. | Medium | Relocated to `C:\dev\marove`; original OneDrive folder untouched. | Closed for now |
 | R-003 | YouTube IFrame API embedding restrictions, autoplay policies, third-party availability, and quota/terms limits. | Medium | PRD/threat model; refine during audio/web integration gate. | Open |
-| R-004 | `coder/websocket` v1.8.16 allows missing Origin and same-Host automatically. | High | Pre-upgrade exact Origin middleware + exact `OriginPatterns`; tests required. | Documented; implement/test in M001.3 |
+| R-004 | `coder/websocket` v1.8.16 allows missing Origin and same-Host automatically. | High | Pre-upgrade exact Origin middleware + exact `OriginPatterns`; tests required. | Closed in M001.3 — enforced in `internal/security` + `internal/server` with `InsecureSkipVerify: false` and covered by tests |
 | R-005 | Free-tier limits/restarts (Render Free, Supabase Free, Vercel Hobby); no uptime SLA. | Medium | Reconnect/snapshot design; re-verify quotas at deploy time. | Open |
-| R-006 | `db/migrations` differs from Supabase CLI default; Supabase CLI and `psql` not installed; Go DB driver undecided. | Medium | Follow-up ADR before M001.4. | Open |
+| R-006 | `db/migrations` differs from Supabase CLI default; Supabase CLI and `psql` not installed; Go DB driver undecided. | Medium | Follow-up ADR before M001.4. | Open — blocks M001.4 |
 | R-007 | Auth/session provider and RBAC role storage not yet selected. | Medium | Follow-up ADR before auth/server implementation. | Open |
 | R-008 | Public repository secret exposure risk. | High impact | `.gitignore`, explicit staging, staged secret scan, no server keys in `NEXT_PUBLIC_*`, rotation runbook. | Ongoing |
 | R-009 | No `LICENSE` file while repository is public. | Low | Product Owner separate decision. | Open |
@@ -123,10 +163,31 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); unchanged e
 | R-012 | ESLint 10.17.0 is outside peer dependency ranges declared by `eslint-plugin-import@2.32.0`, `eslint-plugin-jsx-a11y@6.10.2`, and `eslint-plugin-react@7.37.5`; `pnpm peers check` reports warnings. ESLint 9 is deprecated upstream. | Low | Monitor upstream releases; lint verified passing on current code; revisit dependency versions when plugins support ESLint 10. | Open — accepted for M001.2 |
 | R-013 | No Content Security Policy (CSP) yet; only baseline response headers are configured. | Medium | Add a reviewed CSP (including YouTube IFrame requirements where needed) before production release. | Open — later security gate |
 | R-014 | Web foundation is not deployed to Vercel and has no automated unit/E2E/a11y test suite yet; verification is lint, typecheck, build, and local static smoke checks only. | Medium | Deploy only with authorization; add tests as features are implemented. | Open |
+| R-015 | Sync hub state is ephemeral in-memory; restart loses rooms/playback. Host authority is a temporary connection-bound first-joiner role with automatic promotion, not authenticated or durable ownership. | Medium | Persistence/auth/room ownership milestones; reconnect snapshot design. | Open — accepted for M001.3 |
+| R-016 | Sync server has no per-IP/session connection or message rate limits, room member cap, or application ping/pong keepalive yet; current protections are a 4 KiB read limit, bounded send queue (32), 5s write timeout, and room-ID validation. | Medium | Rate limiting/hardening gate (THREAT-MODEL §6.5) before production. | Open |
+| R-017 | Sync server is not deployed to Render and has not been load-tested; verification is local unit/integration tests plus a local binary smoke test. | Medium | Deployment/load-test gate with explicit authorization. | Open |
+| R-018 | Race-detector tests on the bootstrap Windows host need `CGO_ENABLED=1` and a GCC with `cc1`; the default `.cargo\bin\gcc.exe` shim fails, so w64devkit GCC 16.2.0 must be prepended to `PATH`. | Low | Developer environment note; no runtime impact. | Documented |
 
 ## 6. Verification Commands
 
-Run from `C:\dev\marove` for M001.2 (branch `feat/m001-2-web-scaffold`):
+Run from `C:\dev\marove\apps\server` for M001.3 (branch `feat/m001-3-go-sync-hub`):
+
+```powershell
+# Required on the bootstrap host so -race can find a working GCC/cc1.
+$env:PATH = 'C:\Users\pc\w64devkit\w64devkit\bin;' + $env:PATH
+
+go version
+gofmt -l .
+go vet ./...
+go test -v -count=1 ./...
+$env:CGO_ENABLED = '1'
+go test -v -race -count=1 ./...
+go build -o marove.exe ./cmd/marove
+git check-ignore -v marove.exe
+Remove-Item .\marove.exe
+```
+
+Run from `C:\dev\marove` for M001.2 (historical branch `feat/m001-2-web-scaffold`; merged into `main` at `1228ae7`):
 
 ```powershell
 git status --short --branch
