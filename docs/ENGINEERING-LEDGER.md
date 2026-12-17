@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-17 (M002.1)
-- **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [Threat Model](THREAT-MODEL.md)
+- **Last updated:** 2026-12-17 (M001.4a)
+- **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA (`1228ae7…`) and M001.3 commit SHA (`9377f12…`) are recorded below after approval/merge. The M002.1 commit SHA is recorded in the M002.1 completion report and can be appended in the next documentation update.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA (`1228ae7…`), M001.3 commit SHA (`9377f12…`), and M002.1 commit SHA (`94c7fa5…`) are recorded below after approval/merge. The M001.4a docs commit SHA is recorded in the M001.4a completion report and can be appended once the branch is approved/merged.
 
 ## 1. Current Repository State
 
@@ -12,12 +12,12 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M001.3, commit `9377f12c263376758c4c650c0ddc840fa44bed0a` (pushed to `origin/main`) |
-| Active working branch | `feat/m002-1-web-sync-room` (created from `main` at `9377f12`) |
+| Approved baseline on `main` | M002.1, commit `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43` (pushed to `origin/main`) |
+| Active working branch | `docs/m001-4a-db-auth-adr` (created from `main` at `94c7fa5`) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `9377f12c263376758c4c650c0ddc840fa44bed0a` — unchanged by M002.1 |
-| Current milestone | M002.1 — Web sync client, live room UI, YouTube player; implemented locally, awaiting independent review |
-| Next gated implementation milestone | M001.4 — database schema, migrations, and RLS (blocked on database tooling/driver decisions; see R-006) |
+| Remote `main` | `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43` — unchanged by M001.4a |
+| Current milestone | M001.4a — Database, Auth, RBAC & Immutable Audit Log Architecture (ADR); docs authored, awaiting Product Owner approval |
+| Next gated implementation milestone | M001.4b — database driver/migrations, auth/ticket flow, RBAC, RLS, and audit implementation (blocked on ADR-002/ADR-003 approval) |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -51,7 +51,9 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | D-008 | Security baseline: pre-upgrade exact Origin middleware + exact `OriginPatterns`; server-side RBAC; `.gitignore` first; public-repo secret rule; RLS defense-in-depth; immutable admin audit logging. | Approved — documented in THREAT-MODEL; Origin controls implemented and tested in M001.3; RBAC/RLS/audit controls remain for later gates |
 | D-009 | M001.2 web foundation: Next.js 16.5.2 App Router under `apps/web` with self-contained pnpm 12.18.0 lockfile; Tailwind CSS v4 + shadcn/ui (`base-nova`, neutral tokens) restyled to a light-only `#ffffff` theme; static landing shell with honest offline status and static `/health` route; `poweredByHeader: false` plus baseline response headers. No backend, auth, YouTube, WebSocket client, or `/admin` code. | **APPROVED** — merged into `main` at `1228ae79370b3f91add623bd90d4e8b0e94b08bd`, pushed to `origin/main` |
 | D-010 | M001.3 Go sync server foundation: standalone `apps/server` module on `feat/m001-3-go-sync-hub` using Go 1.27.5 and only `github.com/coder/websocket` v1.8.16 beyond the standard library; fail-closed `APP_ENV`/`PORT`/`ALLOWED_ORIGINS` config; exact pre-upgrade Origin middleware + exact `OriginPatterns` defense-in-depth with `InsecureSkipVerify: false`; minimal `GET /healthz`; Origin-protected `GET /ws`; `time:ping`/`time:pong`; on-demand rooms with first-joiner temporary host; host-only `playback:control` → scheduled `playback:sync`; bounded queues, strict read limit, empty-room cleanup, and SIGINT/SIGTERM graceful shutdown. No changes to `apps/web/` or `db/migrations/`; no compiled binaries committed. | **APPROVED** — merged into `main` at `9377f12c263376758c4c650c0ddc840fa44bed0a`, pushed to `origin/main` |
-| D-011 | M002.1 web sync room: typed native-WebSocket sync client mirrored to the Go protocol with three `time:ping` NTP probes per connect, lowest-RTT clock offset selection, bounded exponential-backoff reconnect, and clean `socket.close()` teardown; strict 11-character `[A-Za-z0-9_-]{11}` YouTube ID validation; official YouTube IFrame Player wrapper with scheduled playback and ~3s / >250ms drift correction; pure-white `/` (honest Create Room, Join with Code, live `GET /healthz` status) and `/room/[code]` two-column room UI with host/listener role derived only from server `sessionId === roomState.hostId`; minimal additive server changes only: optional validated `videoId` on playback protocol messages (host selects YouTube video) and exact-allowlisted-Origin CORS headers on public `/healthz`. No `db/migrations/` changes, no auth/persistence/RBAC, no new web dependencies, no CSP yet. | Implemented on `feat/m002-1-web-sync-room` — awaiting independent review |
+| D-011 | M002.1 web sync room: typed native-WebSocket sync client mirrored to the Go protocol with three `time:ping` NTP probes per connect, lowest-RTT clock offset selection, bounded exponential-backoff reconnect, and clean `socket.close()` teardown; strict 11-character `[A-Za-z0-9_-]{11}` YouTube ID validation; official YouTube IFrame Player wrapper with scheduled playback and ~3s / >250ms drift correction; pure-white `/` (honest Create Room, Join with Code, live `GET /healthz` status) and `/room/[code]` two-column room UI with host/listener role derived only from server `sessionId === roomState.hostId`; minimal additive server changes only: optional validated `videoId` on playback protocol messages (host selects YouTube video) and exact-allowlisted-Origin CORS headers on public `/healthz`. No `db/migrations/` changes, no auth/persistence/RBAC, no new web dependencies, no CSP yet. | **APPROVED** — approval conveyed by the M001.4a directive; fast-forward merged into `main` at `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43`, pushed to `origin/main` |
+| D-012 | M001.4a database architecture (ADR-002): use `github.com/jackc/pgx/v5` + `pgxpool` with conservative pool sizing (`MaxConns` default 6, hard cap 8) for Render Free/Supabase Free; keep `db/migrations` canonical forward-only SQL applied by a repo-owned Go migrator (`apps/server/cmd/migrate` in M001.4b) using checksum/advisory lock/one transaction per migration and no `psql` or Supabase CLI migration-history dependency; schema for `profiles`, `rooms`, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, and append-only `admin_audit_logs`; live ticks, sockets, presence, NTP probes, and rate-limit counters stay ephemeral in Go memory. | Proposed in `docs/ADR-002-database-and-migrations.md` — awaiting Product Owner approval; implementation gated to M001.4b |
+| D-013 | M001.4a auth/RBAC/audit architecture (ADR-003): Supabase Auth for identity, Next.js BFF holding sessions in `HttpOnly`/`Secure`/`SameSite=Lax` cookies, Go independently verifying asymmetric Supabase JWTs via JWKS; 30s single-use opaque WebSocket ticket minted over authenticated HTTPS and delivered in the first `auth:exchange` frame (never URLs/query strings/localStorage); complete default-deny RBAC matrix resolved from PostgreSQL; Platform Admin only from `profiles.platform_role` with no implicit room powers; RLS defense-in-depth on exposed tables; append-only audit logs enforced by revokes + RLS + trigger + fail-closed atomic writes. | Proposed in `docs/ADR-003-auth-rbac-and-admin-audit.md` — awaiting Product Owner approval; implementation gated to M001.4b |
 
 ## 4. Milestone Log
 
@@ -149,7 +151,8 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M002.1 — Web Sync Client, Live Room UI & YouTube Player
 
-- **Status:** `IMPLEMENTED` / locally `VERIFIED` — **AWAITING INDEPENDENT REVIEW** (not merged, not pushed).
+- **Status:** **APPROVED** — approval conveyed by the M001.4a directive; fast-forward merged into `main` and pushed to `origin/main`.
+- **Approval / merge evidence:** At approval time, local `main`, `origin/main`, and local `feat/m002-1-web-sync-room` all pointed to `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43` (`feat(web): add live sync room and YouTube player`). `main` was fast-forwarded from `9377f12` to `94c7fa5` and pushed to `origin/main`; the feature branch was left in place. No changes were made to the M002.1 tree during the merge.
 - **Branch:** `feat/m002-1-web-sync-room`, started from `main` at `9377f12c263376758c4c650c0ddc840fa44bed0a`.
 - **Scope executed (web — `apps/web`):**
   - `lib/env.ts`: validates `NEXT_PUBLIC_SYNC_URL` as `ws://`/`wss://` (rejects credentials, queries, fragments, malformed values) and derives the `GET /healthz` URL for the honest home status; unset/invalid URL fails gracefully in the UI with no connection attempt.
@@ -193,8 +196,27 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - Raw URLs are never placed in the iframe; only strict 11-character IDs validated on both client and server reach the player/protocol. YouTube API script is loaded client-side from the official `https://www.youtube.com/iframe_api` origin.
   - `NEXT_PUBLIC_SYNC_URL` carries only the public sync endpoint; no server secrets use `NEXT_PUBLIC_*`; `poweredByHeader: false` and baseline headers unchanged; no CSP yet (R-013).
 - **Not changed (intentional):** `db/migrations/`, root `.env.example`, auth/persistence/RBAC, deployment configs; no new web runtime dependencies; no compiled binaries committed.
-- **Commit SHA / push:** Not embeddable here; recorded in the M002.1 completion report. Feature branch remains local pending independent review; **not merged into `main`; not pushed**.
-- **Next gate:** Independent review of M002.1, then explicit merge/push authorization. M001.4 requires the database tooling/driver decision (R-006).
+- **Commit SHA / push / merge:** `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43` (`feat(web): add live sync room and YouTube player`). Fast-forward merged into `main` and pushed to `origin/main` as recorded above; no PR was created; feature branch left in place.
+- **Next gate:** M001.4 database, auth, RBAC, and audit architecture (M001.4a ADRs recorded below); M001.4b implementation remains gated on Product Owner approval.
+
+### M001.4a — Database, Auth, RBAC & Immutable Audit Log Architecture (ADR)
+
+- **Status:** `DESIGN COMPLETE` / locally verified — **AWAITING PRODUCT OWNER APPROVAL** (docs-only branch; not merged, not pushed).
+- **Type:** Architecture and security design only; zero application code, migrations, package installs, or dependency edits.
+- **Branch:** `docs/m001-4a-db-auth-adr`, started from `main` at `94c7fa5f26f207b1a9bdf23f9bee81fc76d18b43`.
+- **Deliverables:**
+  - `docs/ADR-002-database-and-migrations.md` — selects `pgx/v5` + `pgxpool` with Render Free/Supabase Free pool sizing; resolves R-006 by keeping `db/migrations` canonical forward-only SQL applied by a repo-owned Go migrator (checksum/advisory lock/one transaction per file, no `psql` requirement) with Supabase CLI optional and non-canonical; defines rollback/recovery (fix-forward, expand–migrate–contract, verified exports, no assumed PITR) and local verification without `psql`; defines schema for `profiles`, `rooms`, `room_dj_grants`, `room_queue_items`, `room_queue_votes`, `moderation_bans`, append-only `admin_audit_logs`, and `private.schema_migrations`; separates ephemeral Go state (sockets, presence, NTP probes, live ticks/timers, tickets, rate-limit counters) from persisted PostgreSQL state (identity, ownership, saved room/playback snapshot, DJ grants, queues/votes, bans, audit logs).
+  - `docs/ADR-003-auth-rbac-and-admin-audit.md` — selects Supabase Auth with Next.js BFF `HttpOnly`/`Secure`/`SameSite=Lax` cookie sessions; Go independently verifies asymmetric Supabase JWTs via JWKS (issuer/audience/expiry/skew, reject `anon`/`service_role`/`alg:none`/HS256, DB profile/ban checks, no role from metadata/payloads); WebSocket auth uses a 30s single-use opaque ticket minted over authenticated HTTPS and delivered in the first `auth:exchange` frame (no tokens in URLs/query strings/localStorage); ratifies complete default-deny HTTP/WebSocket RBAC command matrix across Guest, Listener, Host/DJ, and Platform Admin; defines per-table RLS/grants for exposed tables and server-only secret placement; specifies append-only admin audit controls (revoke UPDATE/DELETE/TRUNCATE from app/browser roles, INSERT/SELECT only for runtime, RLS deny for browser roles, trigger rejecting mutation, atomic fail-closed write path, redacted metadata, keyed IP/session hashes).
+  - Updated this ledger: M002.1 marked APPROVED/merged at `94c7fa5`; M001.4a recorded; decisions D-012/D-013 added; R-006/R-007/R-011 updated; risks R-020/R-021 added.
+- **Verification evidence (docs-only, pre-commit):**
+  - `git status --short` → only `M docs/ENGINEERING-LEDGER.md`, `?? docs/ADR-002-database-and-migrations.md`, `?? docs/ADR-003-auth-rbac-and-admin-audit.md`.
+  - `git diff --check` → no output, exit `0`.
+  - Secret-pattern scan across the two new ADRs and ledger added lines → `0` matches.
+  - Staged verification (`git diff --cached --stat`, `git diff --cached --check`, staged secret scan, staged path check) recorded in the M001.4a completion report; commit SHA recorded there as it cannot be embedded in this commit.
+- **Not changed (intentional):** zero changes in `apps/web/`, `apps/server/`, `db/migrations/`, root `.env.example`, `go.mod`/`go.sum`, `package.json`/`pnpm-lock.yaml`; zero package installs; no credentials or secrets in docs.
+- **Open questions for Product Owner:** listed in `docs/ADR-002-database-and-migrations.md` §9 and `docs/ADR-003-auth-rbac-and-admin-audit.md` §11 (migration runner sign-off, room visibility/private membership, DJ/queue/kick semantics, sign-in methods, guest access, admin capabilities/break-glass, audit/ban retention and export, Supabase plan prerequisites).
+- **Commit SHA / push:** Not embeddable here; recorded in the M001.4a completion report. Docs branch remains local pending approval; **not merged into `main`; not pushed**.
+- **Next gate:** Product Owner approval of ADR-002 and ADR-003 (with answers to open questions), then M001.4b implementation.
 
 ## 5. Open Risks and Follow-Ups
 
@@ -205,22 +227,36 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | R-003 | YouTube IFrame API embedding restrictions, autoplay policies, third-party availability, and quota/terms limits. | Medium | PRD/threat model; refine during audio/web integration gate. | Open — M002.1 surfaces embed errors and an activation button for blocked autoplay; deployed browser/device matrix still pending |
 | R-004 | `coder/websocket` v1.8.16 allows missing Origin and same-Host automatically. | High | Pre-upgrade exact Origin middleware + exact `OriginPatterns`; tests required. | Closed in M001.3 — enforced in `internal/security` + `internal/server` with `InsecureSkipVerify: false` and covered by tests |
 | R-005 | Free-tier limits/restarts (Render Free, Supabase Free, Vercel Hobby); no uptime SLA. | Medium | Reconnect/snapshot design; re-verify quotas at deploy time. | Open |
-| R-006 | `db/migrations` differs from Supabase CLI default; Supabase CLI and `psql` not installed; Go DB driver undecided. | Medium | Follow-up ADR before M001.4. | Open — blocks M001.4 |
-| R-007 | Auth/session provider and RBAC role storage not yet selected. | Medium | Follow-up ADR before auth/server implementation. | Open |
+| R-006 | `db/migrations` differs from Supabase CLI default; Supabase CLI and `psql` not installed; Go DB driver undecided. | Medium | Follow-up ADR before M001.4. | Resolved by design — ADR-002 selects `pgx/v5` + `pgxpool` and canonical `db/migrations` with a repo-owned Go migrator (pending Product Owner approval); M001.4b implements |
+| R-007 | Auth/session provider and RBAC role storage not yet selected. | Medium | Follow-up ADR before auth/server implementation. | Resolved by design — ADR-003 selects Supabase Auth + BFF cookies + JWKS verification + first-frame WS tickets + DB-backed RBAC matrix (pending Product Owner approval); M001.4b implements |
 | R-008 | Public repository secret exposure risk. | High impact | `.gitignore`, explicit staging, staged secret scan, no server keys in `NEXT_PUBLIC_*`, rotation runbook. | Ongoing |
 | R-009 | No `LICENSE` file while repository is public. | Low | Product Owner separate decision. | Open |
 | R-010 | Web supporting package pins were not locked. | Low | Locked in `apps/web/pnpm-lock.yaml` during M001.2; review exact pins in D-009/M001.2 entry. | Closed in M001.2 |
-| R-011 | Platform Admin audit storage/retention not yet designed. | Medium | Admin audit ADR before admin features. | Open |
+| R-011 | Platform Admin audit storage/retention not yet designed. | Medium | Admin audit ADR before admin features. | Resolved by design — ADR-003 specifies append-only `admin_audit_logs` with revokes/RLS/trigger/fail-closed writes (pending approval); retention/export policy still open |
 | R-012 | ESLint 10.17.0 is outside peer dependency ranges declared by `eslint-plugin-import@2.32.0`, `eslint-plugin-jsx-a11y@6.10.2`, and `eslint-plugin-react@7.37.5`; `pnpm peers check` reports warnings. ESLint 9 is deprecated upstream. | Low | Monitor upstream releases; lint verified passing on current code; revisit dependency versions when plugins support ESLint 10. | Open — accepted for M001.2 |
 | R-013 | No Content Security Policy (CSP) yet; only baseline response headers are configured. | Medium | Add a reviewed CSP (including YouTube IFrame requirements where needed) before production release. | Open — M002.1 keeps baseline headers only; CSP deferred to a later security gate |
 | R-014 | Web app is not deployed to Vercel and has no automated E2E/a11y browser test suite. Automated unit tests cover pure client env/clock/playback/room-code/protocol/YouTube parsing (23 tests in M002.1); live two-tab sync was verified manually against the local Go server. | Medium | Deploy only with authorization; expand automated browser coverage in a later gate. | Open |
-| R-015 | Sync hub state is ephemeral in-memory; restart loses rooms/playback. Host authority is a temporary connection-bound first-joiner role with automatic promotion, not authenticated or durable ownership. M002.1 UI follows this: a reconnecting former host receives a new `clientId` and appears as a listener until the server promotes them. | Medium | Persistence/auth/room ownership milestones; reconnect snapshot design. | Open — accepted for M001.3/M002.1 |
+| R-015 | Sync hub state is ephemeral in-memory; restart loses rooms/playback. Host authority is a temporary connection-bound first-joiner role with automatic promotion, not authenticated or durable ownership. M002.1 UI follows this: a reconnecting former host receives a new `clientId` and appears as a listener until the server promotes them. | Medium | Persistence/auth/room ownership milestones; reconnect snapshot design. | Open — accepted for M001.3/M002.1; ADR-002/ADR-003 design durable ownership/playback snapshot, runtime integration still pending M001.4b+ |
 | R-016 | Sync server has no per-IP/session connection or message rate limits, room member cap, or application ping/pong keepalive yet; current protections are a 4 KiB read limit, bounded send queue (32), 5s write timeout, and room-ID validation. | Medium | Rate limiting/hardening gate (THREAT-MODEL §6.5) before production. | Open |
 | R-017 | Sync server is not deployed to Render and has not been load-tested; verification is local unit/integration tests plus a local binary smoke test. | Medium | Deployment/load-test gate with explicit authorization. | Open |
 | R-018 | Race-detector tests on the bootstrap Windows host need `CGO_ENABLED=1` and a GCC with `cc1`; the default `.cargo\bin\gcc.exe` shim fails, so w64devkit GCC 16.2.0 must be prepended to `PATH`. | Low | Developer environment note; no runtime impact. | Documented |
-| R-019 | M002.1 added an optional `videoId` field to the playback protocol so hosts can select YouTube videos; server support is additive and validated, but video selection remains ephemeral with in-memory room state and older clients would ignore the field. | Low | Persistence milestone or protocol versioning when long-lived rooms are added. | Open — accepted for M002.1 |
+| R-019 | M002.1 added an optional `videoId` field to the playback protocol so hosts can select YouTube videos; server support is additive and validated, but video selection remains ephemeral with in-memory room state and older clients would ignore the field. | Low | Persistence milestone or protocol versioning when long-lived rooms are added. | Open — accepted for M002.1; ADR-002 persists validated `current_video_id` in saved rooms when M001.4b+ integrates storage |
+| R-020 | Repo-owned Go migrator replaces Supabase CLI migration history; Supabase Free backup/PITR availability is not assumed, so destructive migrations depend on verified logical exports and operator discipline. | Medium | ADR-002; verify backups/restore during M001.4b and before any destructive production migration. | Open — accepted with documented backup/export and expand–migrate–contract policy |
+| R-021 | Audit immutability on Supabase Free relies on grants, RLS, and triggers; a table owner/superuser can still disable triggers and no WORM storage is assumed. Audit retention/export and optional external digest are not yet approved. | Medium | ADR-003; Product Owner retention/export decision before admin features ship. | Open — accepted residual risk pending sign-off |
 
 ## 6. Verification Commands
+
+Run from `C:\dev\marove` for M001.4a docs-only gate (branch `docs/m001-4a-db-auth-adr`; no runtime tests required):
+
+```powershell
+git status --short
+git diff --cached --stat
+git log -1 --stat
+git diff --check
+git diff --cached --check
+# Secret-pattern scan over added lines must return 0 matches; confirm docs/ only:
+git diff --cached --name-only
+```
 
 Run from `C:\dev\marove\apps\server` for server verification (M001.3, extended in M002.1 on `feat/m002-1-web-sync-room`):
 
