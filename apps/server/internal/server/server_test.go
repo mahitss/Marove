@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,7 +40,7 @@ func newTestServerEnv(t *testing.T, production bool, origins ...string) *testSer
 		t.Fatalf("security.NewPolicy returned error: %v", err)
 	}
 	h := hub.New()
-	srv, err := New(policy, h)
+	srv, err := New(policy, h, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -180,10 +181,10 @@ func TestNewRequiresPolicyAndHub(t *testing.T) {
 	if err != nil {
 		t.Fatalf("security.NewPolicy returned error: %v", err)
 	}
-	if srv, err := New(nil, hub.New()); err == nil || srv != nil {
+	if srv, err := New(nil, hub.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil); err == nil || srv != nil {
 		t.Fatalf("New(nil, hub) = %+v, %v; want nil, error", srv, err)
 	}
-	if srv, err := New(policy, nil); err == nil || srv != nil {
+	if srv, err := New(policy, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil); err == nil || srv != nil {
 		t.Fatalf("New(policy, nil) = %+v, %v; want nil, error", srv, err)
 	}
 }
@@ -193,7 +194,7 @@ func TestAcceptOptionsUseExactOriginPatternsWithoutInsecureSkipVerify(t *testing
 	if err != nil {
 		t.Fatalf("security.NewPolicy returned error: %v", err)
 	}
-	srv, err := New(policy, hub.New())
+	srv, err := New(policy, hub.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}

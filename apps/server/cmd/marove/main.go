@@ -13,7 +13,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mahitss/Marove/apps/server/internal/admin"
+	"github.com/mahitss/Marove/apps/server/internal/auth"
 	"github.com/mahitss/Marove/apps/server/internal/config"
+	"github.com/mahitss/Marove/apps/server/internal/db"
+	"github.com/mahitss/Marove/apps/server/internal/db/store"
 	"github.com/mahitss/Marove/apps/server/internal/hub"
 	"github.com/mahitss/Marove/apps/server/internal/security"
 	"github.com/mahitss/Marove/apps/server/internal/server"
@@ -36,9 +42,9 @@ func main() {
 	}
 }
 
-// run validates configuration, starts the HTTP server, and blocks until either
-// the server fails or ctx is canceled. Cancellation triggers a bounded graceful
-// shutdown: active WebSockets are closed first, then HTTP is drained.
+// run validates configuration, optionally opens the database, builds the auth
+// and admin layers, starts the HTTP server, and blocks until either the server
+// fails or ctx is canceled. Cancellation triggers a bounded graceful shutdown.
 func run(ctx context.Context, logger *slog.Logger) error {
 	if ctx == nil {
 		return errors.New("shutdown context is nil")
@@ -58,7 +64,45 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	h := hub.New()
-	handler, err := server.New(policy, h)
+
+	// Optional database wiring. When DATABASE_URL is absent (ephemeral/local
+	// demo mode), auth/admin endpoints return 503 and the server runs without
+	// persistence. In production, DATABASE_URL is required and its absence is
+	// a fail-closed deployment error.
+	var pool *pgxpool.Pool
+	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
+		maxConns := db.MaxConnsFor(mustAtoi(os.Getenv("DB_POOL_MAX")))
+		pool, err = db.OpenRuntime(ctx, dsn, maxConns)
+		if err != nil {
+			return fmt.Errorf("open database: %w", err)
+		}
+		defer db.Close(pool)
+	} else if cfg.AppEnv == config.EnvProduction {
+		return errors.New("DATABASE_URL is required in production")
+	}
+
+	var ticketIssuer *auth.TicketIssuer
+	var adminHandler *admin.Handler
+	if pool != nil {
+		str := store.NewStore(pool)
+		jwksURL := os.Getenv("SUPABASE_JWKS_URL")
+		audience := os.Getenv("SUPABASE_JWT_AUDIENCE")
+		issuer := os.Getenv("SUPABASE_JWT_ISSUER")
+		verifier, err := auth.NewVerifier(jwksURL, audience, issuer, str, logger)
+		if err != nil {
+			return fmt.Errorf("auth verifier: %w", err)
+		}
+		tickets := auth.NewTicketStore()
+		ticketIssuer = auth.NewTicketIssuer(verifier, tickets, logger)
+
+		authorizer := admin.NewJWTAuthorizer(verifier, str, logger)
+		adminHandler = admin.NewHandler(authorizer, str, logger)
+
+		// Background ticket sweep.
+		go sweepTickets(ctx, tickets)
+	}
+
+	handler, err := server.New(policy, h, logger, ticketIssuer, adminHandler)
 	if err != nil {
 		return err
 	}
@@ -72,7 +116,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		logger.Info("MAROVE sync server listening", "addr", httpServer.Addr, "env", cfg.AppEnv)
+		logger.Info("MAROVE sync server listening", "addr", httpServer.Addr, "env", cfg.AppEnv, "db", pool != nil)
 		serveErr <- httpServer.ListenAndServe()
 	}()
 
@@ -89,8 +133,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
-	// WebSocket connections are hijacked and are not waited on by
-	// http.Server.Shutdown, so close them explicitly before draining HTTP.
 	h.CloseAll()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		_ = httpServer.Close()
@@ -99,4 +141,25 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 	logger.Info("MAROVE sync server stopped")
 	return nil
+}
+
+func mustAtoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func sweepTickets(ctx context.Context, tickets *auth.TicketStore) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			tickets.Sweep()
+		}
+	}
 }
