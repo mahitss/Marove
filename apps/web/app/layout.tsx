@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import { Geist } from "next/font/google";
-import Script from "next/script";
 import "./globals.css";
 import { cn } from "@/lib/utils";
 
@@ -26,20 +25,25 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={cn(geist.variable)}>
-      {/* Apply persisted theme before hydration to avoid a flash of the wrong theme. */}
-      <Script id="marove-theme-init" strategy="beforeInteractive">
-        {`
-          (() => {
-            try {
-              const theme = localStorage.getItem('marove:theme');
-              if (theme === 'dark') {
-                document.documentElement.classList.add('dark');
-              }
-            } catch {}
-          })();
-        `}
-      </Script>
+    <html lang="en" className={cn(geist.variable)} suppressHydrationWarning>
+      <head>
+        {/* Apply persisted theme before hydration to avoid a flash of the wrong theme. */}
+        <script
+          id="marove-theme-init"
+          dangerouslySetInnerHTML={{
+            __html: `
+              (() => {
+                try {
+                  const theme = localStorage.getItem('marove:theme');
+                  if (theme === 'dark') {
+                    document.documentElement.classList.add('dark');
+                  }
+                } catch {}
+              })();
+            `,
+          }}
+        />
+      </head>
       <body className="min-h-dvh bg-background text-foreground antialiased">
         {children}
       </body>
