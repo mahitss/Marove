@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-18 (M003.1 + M003.1a)
+- **Last updated:** 2026-12-18 (M003.1 + M003.1a + M003.1b)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (R-022 remediation) commit SHA is recorded in the M003.1a completion report.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (`6039f29…`, R-022 remediation) and M003.1b (CI route-type generation fix) commit SHAs are recorded in their completion reports.
 
 ## 1. Current Repository State
 
@@ -12,12 +12,12 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M003.1 + M003.1a — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`) plus R-022 remediation M003.1a; merged and pushed to `origin/main` |
-| Local `main` | `432ba14` plus M003.1a (SHA in completion report) — matches `origin/main`; M003.1 and M003.1a merged and pushed |
-| Active working branch | None — `chore/m003-1-ci-deploy-prep` (`432ba14`) and `fix/r-022-profile-mapping` merged into `main` and pushed |
+| Approved baseline on `main` | M003.1 + M003.1a + M003.1b — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`), R-022 remediation M003.1a, and CI typegen fix M003.1b; merged and pushed to `origin/main` |
+| Local `main` | M003.1b commit (SHA in completion report) — includes `432ba14` + M003.1a `6039f29`; matches `origin/main`; all merged and pushed |
+| Active working branch | None — `chore/m003-1-ci-deploy-prep` (`432ba14`), `fix/r-022-profile-mapping` (`6039f29`), and `fix/ci-next-typegen` merged into `main` and pushed |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | M003.1 + M003.1a merged (pushed) |
-| Current milestone | M003.1a — R-022 Profile Field Mapping Remediation; merged with M003.1, CI triggered on `main` |
+| Remote `main` | M003.1 + M003.1a + M003.1b merged (pushed) |
+| Current milestone | M003.1b — CI Next.js Route-Type Generation Fix; merged, GitHub Actions CI re-run on `main` |
 | Next gated implementation milestone | M003.2 — live Supabase/Render/Vercel deployment and two-browser smoke test (explicit approval required) |
 | License | Omitted pending separate Product Owner decision |
 
@@ -354,6 +354,20 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 - **Not changed:** no changes to `apps/web/app/`, `apps/server/`, `db/migrations/`, Auth/RBAC policy, cookies, CSP, dependencies, or `pnpm-lock.yaml`; no secrets or real URLs; root `.env.example` unchanged.
 - **Next gate:** verify R-022 live in M003.2 against the seeded `platform_admin`/listener accounts (admin loads `/admin`; non-admin sees access denied/403); M003.2 live deployment remains separately gated.
 
+### M003.1b — CI Next.js Route-Type Generation Fix
+
+- **Status:** `IMPLEMENTED` / locally verified — merged into `main` and pushed to `origin/main`; GitHub Actions CI re-run triggered on `main` (result recorded in completion report).
+- **Type:** CI workflow-only fix; no application code changes.
+- **Branch:** `fix/ci-next-typegen`, started from `main` at `6039f298ed839b39b0fd3b5c93af4b29fe60c40c` (includes M003.1 + M003.1a).
+- **Commit SHA:** recorded in the M003.1b completion report.
+- **Failure found by first CI run:** GitHub Actions run `50337777081` on `main` — `server` job passed (Go 1.27.5 format/vet/race tests/build in 55s); `web` job passed install, tests (54/54), and lint, then failed at `Typecheck` with `Cannot find name 'LayoutProps'` (`app/layout.tsx:25`). Root cause: `LayoutProps` lives in Next.js-generated `.next/types/routes.d.ts`, which is absent in a fresh checkout before `next typegen`/`next build`; local tsc had passed only because a prior local build had left `.next/types` in place.
+- **Fix:** `.github/workflows/ci.yml` web job adds a `Generate Next.js route types` step (`pnpm exec next typegen`) immediately before `Typecheck` (`pnpm exec tsc --noEmit`). No app code, tests, dependencies, or other CI steps changed.
+- **Verification evidence:**
+  - From a clean `apps/web/.next` (removed locally to mirror fresh CI checkout): `pnpm exec next typegen` → `Types generated successfully`, then `pnpm exec tsc --noEmit` → exit `0`.
+  - `pnpm test` → 54/54 passing; `pnpm lint` → 0 errors (same pre-existing `_url` warning); `pnpm build` → exit `0`; `pnpm audit --audit-level moderate` → no known vulnerabilities.
+  - `ci.yml` parsed as valid YAML; `git diff --cached --check` → exit `0`; staged secret scan → 0 matches; `main` pushed to `origin/main`; CI re-run triggered.
+- **Known note:** GitHub Actions emits a non-fatal warning that `actions/checkout@v4`, `actions/setup-node@v4`, and `pnpm/action-setup@v4` target Node.js 20 and are forced onto Node.js 24; jobs still execute on the pinned Node `24.11.0`. Upgrading action majors can be handled in a later maintenance gate.
+
 ## 5. Open Risks and Follow-Ups
 
 | ID | Risk / follow-up | Severity | Owner / trigger | Status |
@@ -496,11 +510,12 @@ git diff --cached --check
 # Staged secret scan over added lines must report 0 credential-like matches.
 ```
 
-Run from `C:\dev\marove\apps\web` for M003.1a R-022 remediation (branch `fix/r-022-profile-mapping`):
+Run from `C:\dev\marove\apps\web` for M003.1a R-022 remediation (branch `fix/r-022-profile-mapping`) and M003.1b CI typegen check (branch `fix/ci-next-typegen`):
 
 ```powershell
 pnpm test
 pnpm lint
+pnpm exec next typegen
 pnpm exec tsc --noEmit
 pnpm build
 pnpm audit --audit-level moderate
