@@ -5,16 +5,16 @@ export interface SupabaseUser {
 }
 
 export interface SupabaseProfile {
-  platformRole?: string;
+  platformRole?: "user" | "platform_admin";
   displayName?: string;
-  status?: string;
+  status?: "active" | "suspended" | "banned";
 }
 
 /** Raw PostgREST row shape for `public.profiles` (snake_case columns). */
 interface SupabaseProfileRow {
-  platform_role?: string | null;
-  display_name?: string | null;
-  status?: string | null;
+  platform_role?: unknown;
+  display_name?: unknown;
+  status?: unknown;
 }
 
 /**
@@ -223,15 +223,35 @@ export async function getProfile({
     if (!response.ok) {
       return { error: `supabase_profile_failed:${response.status}` };
     }
-    const payload = (await response.json()) as SupabaseProfileRow[];
-    const row = payload?.[0];
-    if (!row) {
+    const payload = (await response.json()) as unknown;
+    const rowValue = Array.isArray(payload) ? payload[0] : undefined;
+    if (!rowValue || typeof rowValue !== "object") {
       return { error: "supabase_profile_failed:no_row" };
     }
+    const row = rowValue as SupabaseProfileRow;
+    const status =
+      row.status === "active" ||
+      row.status === "suspended" ||
+      row.status === "banned"
+        ? row.status
+        : undefined;
+    const rawDisplayName =
+      typeof row.display_name === "string" ? row.display_name : undefined;
+    const trimmedDisplayName = rawDisplayName?.trim() ?? "";
+    const hasValidDisplayName =
+      trimmedDisplayName.length >= 1 && trimmedDisplayName.length <= 50;
+    // Fail closed to non-admin unless every required profile field is present
+    // and valid: platform_role=platform_admin, status=active, display_name valid.
+    const platformRole =
+      row.platform_role === "platform_admin" &&
+      row.status === "active" &&
+      hasValidDisplayName
+        ? "platform_admin"
+        : "user";
     return {
-      platformRole: row.platform_role ?? undefined,
-      displayName: row.display_name ?? undefined,
-      status: row.status ?? undefined,
+      platformRole,
+      displayName: hasValidDisplayName ? rawDisplayName : undefined,
+      status,
     };
   } catch (error) {
     return {

@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-18 (M003.1 + M003.1a + M003.1b)
+- **Last updated:** 2026-12-18 (M003.1 + M003.1a + M003.1b + M003.1c)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (`6039f29…`, R-022 remediation) and M003.1b (CI route-type generation fix) commit SHAs are recorded in their completion reports.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (`6039f29…`, initial R-022 mapping), M003.1b (strict R-022 fail-closed remediation), and M003.1c (`e452e4d…`, CI route-type generation fix) commit SHAs are recorded in their completion reports.
 
 ## 1. Current Repository State
 
@@ -12,13 +12,13 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M003.1 + M003.1a + M003.1b — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`), R-022 remediation M003.1a, and CI typegen fix M003.1b; merged and pushed to `origin/main` |
-| Local `main` | M003.1b commit (SHA in completion report) — includes `432ba14` + M003.1a `6039f29`; matches `origin/main`; all merged and pushed |
-| Active working branch | None — `chore/m003-1-ci-deploy-prep` (`432ba14`), `fix/r-022-profile-mapping` (`6039f29`), and `fix/ci-next-typegen` merged into `main` and pushed |
+| Approved baseline on `main` | M003.1 + M003.1a + M003.1c — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`), initial R-022 mapping fix M003.1a `6039f29`, and CI typegen fix M003.1c `e452e4d`; merged and pushed to `origin/main` |
+| Local `main` | `e452e4df130c8af989f1312d179eff48567e22ff` — matches `origin/main`; M003.1, M003.1a, and M003.1c merged and pushed |
+| Active working branch | `fix/m003-1b-profile-mapping` (created from `main` at `e452e4d`; strict fail-closed R-022 remediation; not merged, not pushed) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | M003.1 + M003.1a + M003.1b merged (pushed) |
-| Current milestone | M003.1b — CI Next.js Route-Type Generation Fix; merged, GitHub Actions CI re-run on `main` |
-| Next gated implementation milestone | M003.2 — live Supabase/Render/Vercel deployment and two-browser smoke test (explicit approval required) |
+| Remote `main` | `e452e4d` — M003.1, M003.1a, and M003.1c merged (pushed) |
+| Current milestone | M003.1b — R-022 Snake-Case Profile Mapping Remediation (strict fail-closed); implemented on `fix/m003-1b-profile-mapping`, awaiting review |
+| Next gated implementation milestone | M003.1b review/merge/push, then M003.2 — live Supabase/Render/Vercel deployment and two-browser smoke test (explicit approval required) |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -330,7 +330,7 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - Staged secret-pattern scan → `0` credential-like matches; staged files limited to the 7 scoped config/docs files; zero changes under `apps/web/app/`, `apps/web/lib/`, `apps/server/internal/`, `db/migrations/`; `git diff --cached --check` → exit `0`.
   - **Docker:** CLI installed (`docker 29.9.3`) but daemon unavailable (`dockerDesktopLinuxEngine` pipe not found; `com.docker.service` Stopped/Manual) → `docker build` and container smoke were **not executed**; image remains unverified and is recorded in the M003.1 report for M003.2 validation.
 - **Not changed (intentional):** zero changes to `apps/web/app/`, `apps/web/lib/`, `apps/web/next.config.ts`, `apps/web/package.json`, `apps/web/pnpm-lock.yaml`, `apps/server/internal/`, `apps/server/cmd/`, `apps/server/go.mod`, `apps/server/go.sum`, `db/migrations/`, root `.env.example`; no application logic or dependency changes; no live deployment; no secrets or real URLs; at implementation time, no commit to `main`, merge, or push (merge/push approved later and recorded above).
-- **Known limitations / unverified items:** Docker image build/non-root runtime smoke unverified on this host (daemon unavailable); GitHub Actions workflow execution pending first push to `main`; live Supabase migrations, auth/JWKS login, Render/Vercel deploys, and two-browser smoke test are deferred to M003.2. R-022 (profile mapping mismatch identified during M003.1 prep) was remediated in M003.1a before merge/push; live verification remains part of M003.2.
+- **Known limitations / unverified items:** Docker image build/non-root runtime smoke unverified on this host (daemon unavailable); GitHub Actions workflow execution pending first push to `main`; live Supabase migrations, auth/JWKS login, Render/Vercel deploys, and two-browser smoke test are deferred to M003.2. R-022 (profile mapping mismatch identified during M003.1 prep) received an initial mapping fix in M003.1a and strict fail-closed remediation in M003.1b; live verification remains part of M003.2.
 - **Next gate (at implementation time):** independent review of M003.1 and explicit merge/push approval — completed by the merge directive; merged/pushed together with M003.1a. Next: M003.2 live deployment with real environment values configured only in platform secret stores.
 
 ### M003.1a — R-022 Profile Field Mapping Remediation
@@ -343,7 +343,7 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - `apps/web/lib/supabase/rest.ts`: added the raw PostgREST row shape (`platform_role`, `display_name`, `status`) and mapped those snake_case columns to `SupabaseProfile`'s camelCase `platformRole`/`displayName`/`status` in `getProfile`. This fixes R-022 so `/api/auth/session` reports the database `platform_role` and `/admin` UI gating recognizes a seeded `platform_admin`. No query/select changes, no auth/RBAC weakening, no new network calls.
   - `apps/web/lib/supabase/rest.test.ts` + `apps/web/package.json`: added two regression tests verifying snake_case PostgREST profile rows map to camelCase (including `platform_admin`/display name/status) and empty rows still return `supabase_profile_failed:no_row`; wired the test file into `pnpm test`.
   - `docs/DEPLOYMENT-RUNBOOK.md`: replaced the stale M003.1 pre-live R-022 warning with the remediation note; live Supabase verification remains in the M003.2 smoke test.
-  - `docs/ENGINEERING-LEDGER.md`: recorded M003.1 approval/merge/push, M003.1a remediation, and R-022 resolution status.
+  - `docs/ENGINEERING-LEDGER.md`: recorded M003.1 approval/merge/push, initial M003.1a mapping fix, and R-022 status; strict fail-closed remediation recorded under M003.1b.
 - **Verification evidence (run from `C:\dev\marove\apps\web`):**
   - `pnpm test` → 54 tests, 54 pass, 0 fail (52 prior + 2 new `rest.test.ts` tests).
   - `pnpm lint` → 0 errors, 1 pre-existing warning (`_url` unused in `sync-client.test.ts:51`).
@@ -354,12 +354,32 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 - **Not changed:** no changes to `apps/web/app/`, `apps/server/`, `db/migrations/`, Auth/RBAC policy, cookies, CSP, dependencies, or `pnpm-lock.yaml`; no secrets or real URLs; root `.env.example` unchanged.
 - **Next gate:** verify R-022 live in M003.2 against the seeded `platform_admin`/listener accounts (admin loads `/admin`; non-admin sees access denied/403); M003.2 live deployment remains separately gated.
 
-### M003.1b — CI Next.js Route-Type Generation Fix
+### M003.1b — R-022 Snake-Case Profile Mapping Remediation (Strict Fail-Closed)
+
+- **Status:** `IMPLEMENTED` / locally verified — **AWAITING REVIEW** (on branch `fix/m003-1b-profile-mapping`; not merged, not pushed).
+- **Type:** Web BFF parser/mapper remediation + regression tests.
+- **Branch:** `fix/m003-1b-profile-mapping`, created from `main` at `e452e4df130c8af989f1312d179eff48567e22ff` (after M003.1 merge plus M003.1a/M003.1c follow-ups).
+- **Commit SHA:** recorded in the M003.1b completion report (branch commit; not merged, not pushed).
+- **Schema inspected:** `db/migrations/20261217000100_initial_schema.sql` `public.profiles`: `display_name text NOT NULL CHECK (char_length(btrim(display_name)) BETWEEN 1 AND 50)`, `platform_role text NOT NULL DEFAULT 'user' CHECK (platform_role IN ('user', 'platform_admin'))`, `status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'banned'))`; zero changes to `db/migrations/`.
+- **Scope executed:**
+  - `apps/web/lib/supabase/rest.ts`: active profile parser validates runtime PostgREST row values and maps `platform_role`/`display_name`/`status` to camelCase `platformRole`/`displayName`/`status`. `platformRole` is `"platform_admin"` only when `platform_role === "platform_admin"`, `status === "active"`, and `display_name` is a valid non-blank string of 1–50 trimmed chars; missing/null/unknown roles, missing/unknown/suspended/banned statuses, and missing/blank/overlong display names fail closed to `platformRole: "user"` (non-admin). Valid status values remain mapped; non-array/empty/malformed rows still return `supabase_profile_failed:no_row`.
+  - `apps/web/lib/supabase/rest.test.ts`: existing snake_case mapping test proves `platform_role: "platform_admin"` + `status: "active"` + valid `display_name` maps to `platformRole: "platform_admin"`; added table-driven fail-closed test proving missing/null/unknown `platform_role`, missing/unknown `status`, suspended/banned admins, and missing/blank/overlong `display_name` never elevate to `platform_admin`; retained empty-row test.
+  - `docs/ENGINEERING-LEDGER.md`: marks M003.1 **APPROVED**, records the strict M003.1b remediation, and marks R-022 **RESOLVED** (live Supabase smoke verification remains M003.2).
+- **Verification evidence (run from `C:\dev\marove\apps\web`):**
+  - `pnpm test` → 55 tests, 55 pass, 0 fail.
+  - `pnpm lint` → 0 errors, 1 pre-existing warning (`_url` unused in `sync-client.test.ts:51`).
+  - `pnpm exec tsc --noEmit` → exit `0`.
+  - `pnpm build` → exit `0` (Next.js 16.5.2 production build, 14 pages generated).
+  - `git diff --cached --check` → exit `0`; staged secret scan → 0 matches.
+- **Not changed:** zero changes to `apps/server/`, `db/migrations/`, `apps/web/app/`, Auth/RBAC policy, cookies, CSP, dependencies, or lockfile; no secrets/real URLs; **`main` was not merged or pushed in M003.1b** (remains at `e452e4d`).
+- **Next gate:** review and explicit merge/push approval for `fix/m003-1b-profile-mapping`, then M003.2 live Supabase/Render/Vercel deployment and `/admin` smoke verification with seeded accounts.
+
+### M003.1c — CI Next.js Route-Type Generation Fix
 
 - **Status:** `IMPLEMENTED` / locally verified — merged into `main` and pushed to `origin/main`; GitHub Actions CI re-run triggered on `main` (result recorded in completion report).
 - **Type:** CI workflow-only fix; no application code changes.
 - **Branch:** `fix/ci-next-typegen`, started from `main` at `6039f298ed839b39b0fd3b5c93af4b29fe60c40c` (includes M003.1 + M003.1a).
-- **Commit SHA:** recorded in the M003.1b completion report.
+- **Commit SHA:** recorded in the M003.1c completion report.
 - **Failure found by first CI run:** GitHub Actions run `50337777081` on `main` — `server` job passed (Go 1.27.5 format/vet/race tests/build in 55s); `web` job passed install, tests (54/54), and lint, then failed at `Typecheck` with `Cannot find name 'LayoutProps'` (`app/layout.tsx:25`). Root cause: `LayoutProps` lives in Next.js-generated `.next/types/routes.d.ts`, which is absent in a fresh checkout before `next typegen`/`next build`; local tsc had passed only because a prior local build had left `.next/types` in place.
 - **Fix:** `.github/workflows/ci.yml` web job adds a `Generate Next.js route types` step (`pnpm exec next typegen`) immediately before `Typecheck` (`pnpm exec tsc --noEmit`). No app code, tests, dependencies, or other CI steps changed.
 - **Verification evidence:**
@@ -393,7 +413,7 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | R-019 | M002.1 added an optional `videoId` field to the playback protocol so hosts can select YouTube videos; server support is additive and validated, but video selection remains ephemeral with in-memory room state and older clients would ignore the field. | Low | Persistence milestone or protocol versioning when long-lived rooms are added. | Open — accepted for M002.1; ADR-002 persists validated `current_video_id` in saved rooms when M001.4b+ integrates storage |
 | R-020 | Repo-owned Go migrator replaces Supabase CLI migration history; Supabase Free backup/PITR availability is not assumed, so destructive migrations depend on verified logical exports and operator discipline. | Medium | ADR-002; verify backups/restore during M001.4b and before any destructive production migration. | Open — accepted with documented backup/export and expand–migrate–contract policy |
 | R-021 | Audit immutability on Supabase Free relies on grants, RLS, and triggers; a table owner/superuser can still disable triggers and no WORM storage is assumed. Audit retention/export and optional external digest are not yet approved. | Medium | ADR-003; Product Owner retention/export decision before admin features ship. | Open — accepted residual risk pending sign-off |
-| R-022 | Web BFF `/api/auth/session` read camelCase `platformRole`/`displayName` from snake_case PostgREST profile rows (`apps/web/lib/supabase/rest.ts`), so the `/admin` UI gate could deny a real database `platform_admin` even though Go `/api/admin/*` RBAC resolves the DB role correctly. | High (pre-live) | Verify in M003.2 live smoke test (seeded `platform_admin` loads `/admin`; non-admin denied). | **Resolved in code — M003.1a**: `getProfile` maps `platform_role`/`display_name`/`status` to camelCase; regression tests added in `lib/supabase/rest.test.ts`; live Supabase verification pending M003.2 |
+| R-022 | Web BFF `/api/auth/session` read camelCase `platformRole`/`displayName` from snake_case PostgREST profile rows (`apps/web/lib/supabase/rest.ts`), so the `/admin` UI gate could deny a real database `platform_admin` even though Go `/api/admin/*` RBAC resolves the DB role correctly. | High (pre-live) | Verify in M003.2 live smoke test (seeded `platform_admin` loads `/admin`; non-admin denied). | **RESOLVED — M003.1b** (supersedes initial M003.1a mapping): `getProfile` maps `platform_role`/`display_name`/`status` to camelCase and fails closed to `platformRole: "user"` unless `platform_role === "platform_admin"`, `status === "active"`, and `display_name` is valid (1–50 trimmed chars); missing/unknown/suspended/banned/overlong cases covered in `lib/supabase/rest.test.ts`; live Supabase verification pending M003.2 |
 
 ## 6. Verification Commands
 
@@ -510,7 +530,7 @@ git diff --cached --check
 # Staged secret scan over added lines must report 0 credential-like matches.
 ```
 
-Run from `C:\dev\marove\apps\web` for M003.1a R-022 remediation (branch `fix/r-022-profile-mapping`) and M003.1b CI typegen check (branch `fix/ci-next-typegen`):
+Run from `C:\dev\marove\apps\web` for M003.1a/M003.1b R-022 remediation (branches `fix/r-022-profile-mapping` and `fix/m003-1b-profile-mapping`) and M003.1c CI typegen check (branch `fix/ci-next-typegen`):
 
 ```powershell
 pnpm test
