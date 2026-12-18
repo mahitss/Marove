@@ -340,6 +340,15 @@ func TestHostQueueRemoveAndSkip(t *testing.T) {
 	writeHubMessage(t, host.conn, map[string]any{
 		"type": TypeQueueSkip,
 	})
+	// Skip broadcasts playback:sync (new item playing) followed by queue:state.
+	var sync PlaybackSyncMessage
+	msgType = readHubMessage(t, host.conn, &sync)
+	if msgType != TypePlaybackSync || sync.VideoID != "dQw4w9WgXcQ" {
+		t.Fatalf("host queue:skip playback:sync type = %q videoId=%q, want %q/dQw4w9WgXcQ", msgType, sync.VideoID, TypePlaybackSync)
+	}
+	if sync.Action != ActionPlay || sync.Position != 0 {
+		t.Fatalf("host queue:skip playback:sync action=%q position=%v, want play/0", sync.Action, sync.Position)
+	}
 	msgType = readHubMessage(t, host.conn, &queueState)
 	if msgType != TypeQueueState {
 		t.Fatalf("host queue:skip broadcast type = %q, want %q", msgType, TypeQueueState)
@@ -355,6 +364,152 @@ func TestHostQueueRemoveAndSkip(t *testing.T) {
 	}
 	if len(queueState.Items) != 0 {
 		t.Fatalf("queue items after removal = %d, want 0", len(queueState.Items))
+	}
+}
+
+// TestHostQueueSkipAdvancesToNextVideo verifies that queue:skip advances past
+// the currently playing video, pops the first queued item, marks it playing,
+// and broadcasts playback:sync with the next video's ID, ActionPlay, position 0.
+func TestHostQueueSkipAdvancesToNextVideo(t *testing.T) {
+	ticketStore := auth.NewTicketStore()
+	env := newTestHubEnv(t, WithClock(fixedTestClock()), WithTicketStore(ticketStore))
+	host := dialHubClient(t, env)
+	const roomID = "room-skip-advance"
+
+	hostTicket, _, err := ticketStore.Mint("host-user", "host-user", "https://app.example.com")
+	if err != nil {
+		t.Fatalf("mint host ticket: %v", err)
+	}
+
+	joinRoom(t, host.conn, roomID)
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":   TypeAuthExchange,
+		"ticket": hostTicket,
+	})
+	var ready SessionReadyMessage
+	if msgType := readHubMessage(t, host.conn, &ready); msgType != TypeSessionReady || !ready.Authenticated {
+		t.Fatalf("host auth response type = %q, authenticated=%v", msgType, ready.Authenticated)
+	}
+
+	// Add three queued items.
+	addItem := func(videoID string) {
+		writeHubMessage(t, host.conn, map[string]any{
+			"type":    TypeQueueAdd,
+			"videoId": videoID,
+		})
+		var qs QueueStateMessage
+		if msgType := readHubMessage(t, host.conn, &qs); msgType != TypeQueueState {
+			t.Fatalf("queue:add type = %q, want %q", msgType, TypeQueueState)
+		}
+		found := false
+		for _, item := range qs.Items {
+			if item.VideoID == videoID && item.Status == QueueStatusQueued {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("queued item %q not found in %+v", videoID, qs.Items)
+		}
+	}
+	addItem("dQw4w9WgXcQ")
+	addItem("oHg5SJYRHA0")
+	addItem("j5-YBxxgBjQ")
+
+	// Load the first video via playback:control so an item is playing.
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":     TypePlaybackControl,
+		"action":   ActionPlay,
+		"position": 0,
+		"videoId":  "dQw4w9WgXcQ",
+	})
+	var sync PlaybackSyncMessage
+	if msgType := readHubMessage(t, host.conn, &sync); msgType != TypePlaybackSync || sync.VideoID != "dQw4w9WgXcQ" {
+		t.Fatalf("initial playback:sync = type %q videoId %q, want videoId dQw4w9WgXcQ", msgType, sync.VideoID)
+	}
+
+	// Skip: advance past item1 (dQw4w9WgXcQ) to item2 (oHg5SJYRHA0).
+	writeHubMessage(t, host.conn, map[string]any{
+		"type": TypeQueueSkip,
+	})
+	if msgType := readHubMessage(t, host.conn, &sync); msgType != TypePlaybackSync {
+		t.Fatalf("skip playback:sync type = %q, want %q", msgType, TypePlaybackSync)
+	}
+	if sync.VideoID != "oHg5SJYRHA0" {
+		t.Fatalf("skip playback:sync videoId = %q, want oHg5SJYRHA0 (next queued item)", sync.VideoID)
+	}
+	if sync.Action != ActionPlay {
+		t.Fatalf("skip playback:sync action = %q, want %q", sync.Action, ActionPlay)
+	}
+	if sync.Position != 0 {
+		t.Fatalf("skip playback:sync position = %v, want 0", sync.Position)
+	}
+	if sync.StartAtServerTs == 0 {
+		t.Fatal("skip playback:sync startAtServerTs is zero, want a fresh timestamp")
+	}
+
+	// Queue state should reflect item1 played, item2 playing, item3 queued.
+	var hostQueue QueueStateMessage
+	if msgType := readHubMessage(t, host.conn, &hostQueue); msgType != TypeQueueState {
+		t.Fatalf("skip queue:state type = %q, want %q", msgType, TypeQueueState)
+	}
+	statuses := map[string]string{}
+	for _, item := range hostQueue.Items {
+		statuses[item.VideoID] = item.Status
+	}
+	if statuses["dQw4w9WgXcQ"] != QueueStatusPlayed {
+		t.Fatalf("item1 status = %q, want %q", statuses["dQw4w9WgXcQ"], QueueStatusPlayed)
+	}
+	if statuses["oHg5SJYRHA0"] != QueueStatusPlaying {
+		t.Fatalf("item2 status = %q, want %q", statuses["oHg5SJYRHA0"], QueueStatusPlaying)
+	}
+	if statuses["j5-YBxxgBjQ"] != QueueStatusQueued {
+		t.Fatalf("item3 status = %q, want %q", statuses["j5-YBxxgBjQ"], QueueStatusQueued)
+	}
+
+	// Skip again: item2 -> item3.
+	writeHubMessage(t, host.conn, map[string]any{
+		"type": TypeQueueSkip,
+	})
+	if msgType := readHubMessage(t, host.conn, &sync); msgType != TypePlaybackSync || sync.VideoID != "j5-YBxxgBjQ" {
+		t.Fatalf("second skip playback:sync videoId = %q, want j5-YBxxgBjQ", sync.VideoID)
+	}
+	if sync.Action != ActionPlay || sync.Position != 0 {
+		t.Fatalf("second skip action=%q position=%v, want play/0", sync.Action, sync.Position)
+	}
+
+	// Queue: item1 played, item2 played, item3 playing.
+	if msgType := readHubMessage(t, host.conn, &hostQueue); msgType != TypeQueueState {
+		t.Fatalf("second skip queue:state type = %q, want %q", msgType, TypeQueueState)
+	}
+	statuses = map[string]string{}
+	for _, item := range hostQueue.Items {
+		statuses[item.VideoID] = item.Status
+	}
+	if statuses["dQw4w9WgXcQ"] != QueueStatusPlayed {
+		t.Fatalf("item1 status = %q, want %q", statuses["dQw4w9WgXcQ"], QueueStatusPlayed)
+	}
+	if statuses["oHg5SJYRHA0"] != QueueStatusPlayed {
+		t.Fatalf("item2 status = %q, want %q", statuses["oHg5SJYRHA0"], QueueStatusPlayed)
+	}
+	if statuses["j5-YBxxgBjQ"] != QueueStatusPlaying {
+		t.Fatalf("item3 status = %q, want %q", statuses["j5-YBxxgBjQ"], QueueStatusPlaying)
+	}
+
+	// Skip again: no more queued items, nothing advances. A queue:state is
+	// still broadcast (no changes) but no playback:sync.
+	writeHubMessage(t, host.conn, map[string]any{
+		"type": TypeQueueSkip,
+	})
+	if msgType := readHubMessage(t, host.conn, &hostQueue); msgType != TypeQueueState {
+		t.Fatalf("final skip queue:state type = %q, want %q", msgType, TypeQueueState)
+	}
+	// Confirm no playback:sync follows (nothing to advance to).
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, _, err = host.conn.Read(ctx)
+	if err == nil {
+		t.Fatal("expected no playback:sync after skip with empty queue, got one")
 	}
 }
 

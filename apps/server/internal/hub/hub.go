@@ -862,28 +862,30 @@ func (h *Hub) handleQueueSkip(c *client, msg inMessage) {
 		return
 	}
 
-	// Mark the current playing item as played and advance.
-	advanced := false
-	for _, item := range room.queue {
-		if item.Status == QueueStatusPlaying {
-			item.Status = QueueStatusPlayed
-			advanced = true
-			break
-		}
-	}
-	if advanced {
-		// Start playing the next queued item if any.
+	// Mark the currently playing queue item as played (matched by the
+	// active playback video ID, so a skip after loadVideo advances past it).
+	if room.playback.VideoID != "" {
 		for _, item := range room.queue {
-			if item.Status == QueueStatusQueued {
-				item.Status = QueueStatusPlaying
-				room.playback = PlaybackState{
-					Action:          ActionPause,
-					Position:        0,
-					StartAtServerTs: h.nowMs(),
-					VideoID:         item.VideoID,
-				}
+			if item.VideoID == room.playback.VideoID && item.Status != QueueStatusRemoved {
+				item.Status = QueueStatusPlayed
 				break
 			}
+		}
+	}
+
+	// Start playing the next queued item if any.
+	advanced := false
+	for _, item := range room.queue {
+		if item.Status == QueueStatusQueued {
+			item.Status = QueueStatusPlaying
+			room.playback = PlaybackState{
+				Action:          ActionPlay,
+				Position:        0,
+				StartAtServerTs: h.nowMs(),
+				VideoID:         item.VideoID,
+			}
+			advanced = true
+			break
 		}
 	}
 	room.queueRevision++
