@@ -8,8 +8,12 @@ import { SyncClient } from "./sync-client";
 import type {
   ErrorMessage,
   PlaybackSyncMessage,
+  QueueStateMessage,
+  QueueVoteDirection,
   RoomStateMessage,
+  SessionReadyMessage,
 } from "./sync-protocol";
+import { isQueueVoteDirection } from "./sync-protocol";
 import { isValidYouTubeVideoId } from "./youtube";
 
 export type RoomConnectionStatus =
@@ -29,12 +33,18 @@ export type SyncRoomSnapshot = {
   sessionId: string | null;
   /** Latest authoritative room snapshot from room:state. */
   roomState: RoomStateMessage | null;
+  /** Latest authoritative queue snapshot from queue:state (null until received). */
+  queue: QueueStateMessage | null;
   /** Latest authoritative playback snapshot (room:state or playback:sync). */
   playback: PlaybackState | null;
   calibration: ClockCalibration | null;
   serverError: ErrorMessage | null;
   /** Whether the session is authenticated (ticket exchanged) vs guest. */
   authenticated: boolean;
+  /** Verified identity from the authenticated session:ready, if any. */
+  userId: string | null;
+  displayName: string | null;
+  platformRole: string | null;
 };
 
 const INITIAL_SNAPSHOT: SyncRoomSnapshot = {
@@ -44,10 +54,14 @@ const INITIAL_SNAPSHOT: SyncRoomSnapshot = {
   envError: null,
   sessionId: null,
   roomState: null,
+  queue: null,
   playback: null,
   calibration: null,
   serverError: null,
   authenticated: false,
+  userId: null,
+  displayName: null,
+  platformRole: null,
 };
 
 const WS_TICKET_PATH = "/api/auth/ws-ticket";
@@ -59,6 +73,10 @@ export type SyncRoomController = {
     position: number,
     videoId?: string,
   ) => boolean;
+  sendQueueAdd: (videoId: string) => boolean;
+  sendQueueVote: (itemId: string, direction: QueueVoteDirection) => boolean;
+  sendQueueRemove: (itemId: string) => boolean;
+  sendQueueSkip: () => boolean;
   reconnectNow: () => void;
 };
 
@@ -99,6 +117,13 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
 
     let currentClient: SyncClient | null = null;
 
+    // Clear any prior room's state when switching rooms.
+    Promise.resolve().then(() => {
+      if (!disposed) {
+        setSnapshot({ ...INITIAL_SNAPSHOT });
+      }
+    });
+
     async function init(): Promise<void> {
       if (disposed) {
         return;
@@ -135,10 +160,30 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
             ...previous,
             sessionId: clientId,
             roomState: null,
+            queue: null,
             calibration: clientId ? previous.calibration : null,
             serverError: clientId ? null : previous.serverError,
-            authenticated: clientId !== null && ticket !== null,
+            ...(clientId === null
+              ? {
+                  authenticated: false,
+                  userId: null,
+                  displayName: null,
+                  platformRole: null,
+                }
+              : {}),
           }));
+        },
+        onReady: (message: SessionReadyMessage) => {
+          setSnapshot((previous) => ({
+            ...previous,
+            authenticated: message.authenticated,
+            userId: message.userId ?? null,
+            displayName: message.displayName ?? null,
+            platformRole: message.platformRole ?? null,
+          }));
+        },
+        onQueueState: (message: QueueStateMessage) => {
+          setSnapshot((previous) => ({ ...previous, queue: message }));
         },
         onCalibration: (calibration) => {
           setSnapshot((previous) => ({ ...previous, calibration }));
@@ -251,53 +296,121 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
     };
   }, [roomId]);
 
+  const setLocalError = useCallback((code: string, message: string) => {
+    setSnapshot((previous) => ({
+      ...previous,
+      serverError: { type: "error", code, message },
+    }));
+  }, []);
+
+  const clearServerError = useCallback(() => {
+    setSnapshot((previous) =>
+      previous.serverError ? { ...previous, serverError: null } : previous,
+    );
+  }, []);
+
   const sendControl = useCallback(
     (action: PlaybackAction, position: number, videoId?: string): boolean => {
       if (!Number.isFinite(position) || position < 0) {
-        setSnapshot((previous) => ({
-          ...previous,
-          serverError: {
-            type: "error",
-            code: "invalid_position",
-            message: "Playback position must be a finite, non-negative number.",
-          },
-        }));
+        setLocalError(
+          "invalid_position",
+          "Playback position must be a finite, non-negative number.",
+        );
         return false;
       }
       if (videoId !== undefined && !isValidYouTubeVideoId(videoId)) {
-        setSnapshot((previous) => ({
-          ...previous,
-          serverError: {
-            type: "error",
-            code: "invalid_video_id",
-            message: "Video ID must be an exact 11-character YouTube video ID.",
-          },
-        }));
+        setLocalError(
+          "invalid_video_id",
+          "Video ID must be an exact 11-character YouTube video ID.",
+        );
         return false;
       }
       const client = clientRef.current;
       if (!client || !client.sendControl(action, position, videoId)) {
-        setSnapshot((previous) => ({
-          ...previous,
-          serverError: {
-            type: "error",
-            code: "offline",
-            message: "Not connected to the sync server.",
-          },
-        }));
+        setLocalError("offline", "Not connected to the sync server.");
         return false;
       }
-      setSnapshot((previous) =>
-        previous.serverError ? { ...previous, serverError: null } : previous,
-      );
+      clearServerError();
       return true;
     },
-    [],
+    [clearServerError, setLocalError],
   );
+
+  const sendQueueAdd = useCallback(
+    (videoId: string): boolean => {
+      if (!isValidYouTubeVideoId(videoId)) {
+        setLocalError(
+          "invalid_video_id",
+          "Video ID must be an exact 11-character YouTube video ID.",
+        );
+        return false;
+      }
+      const client = clientRef.current;
+      if (!client || !client.sendQueueAdd(videoId)) {
+        setLocalError("offline", "Not connected to the sync server.");
+        return false;
+      }
+      clearServerError();
+      return true;
+    },
+    [clearServerError, setLocalError],
+  );
+
+  const sendQueueVote = useCallback(
+    (itemId: string, direction: QueueVoteDirection): boolean => {
+      if (itemId.trim() === "" || !isQueueVoteDirection(direction)) {
+        setLocalError("invalid_vote", "Direction must be up or down.");
+        return false;
+      }
+      const client = clientRef.current;
+      if (!client || !client.sendQueueVote(itemId, direction)) {
+        setLocalError("offline", "Not connected to the sync server.");
+        return false;
+      }
+      clearServerError();
+      return true;
+    },
+    [clearServerError, setLocalError],
+  );
+
+  const sendQueueRemove = useCallback(
+    (itemId: string): boolean => {
+      if (itemId.trim() === "") {
+        setLocalError("invalid_item", "Queue item is missing an ID.");
+        return false;
+      }
+      const client = clientRef.current;
+      if (!client || !client.sendQueueRemove(itemId)) {
+        setLocalError("offline", "Not connected to the sync server.");
+        return false;
+      }
+      clearServerError();
+      return true;
+    },
+    [clearServerError, setLocalError],
+  );
+
+  const sendQueueSkip = useCallback((): boolean => {
+    const client = clientRef.current;
+    if (!client || !client.sendQueueSkip()) {
+      setLocalError("offline", "Not connected to the sync server.");
+      return false;
+    }
+    clearServerError();
+    return true;
+  }, [clearServerError, setLocalError]);
 
   const reconnectNow = useCallback(() => {
     clientRef.current?.reconnectNow();
   }, []);
 
-  return { snapshot, sendControl, reconnectNow };
+  return {
+    snapshot,
+    sendControl,
+    sendQueueAdd,
+    sendQueueVote,
+    sendQueueRemove,
+    sendQueueSkip,
+    reconnectNow,
+  };
 }

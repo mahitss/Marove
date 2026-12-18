@@ -1,4 +1,10 @@
 import type { NextConfig } from "next";
+import { buildContentSecurityPolicy } from "./lib/csp";
+
+const contentSecurityPolicy = buildContentSecurityPolicy({
+  syncUrl: process.env.NEXT_PUBLIC_SYNC_URL,
+  isDev: process.env.NODE_ENV !== "production",
+});
 
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
@@ -8,6 +14,7 @@ const securityHeaders = [
     key: "Permissions-Policy",
     value: "camera=(), microphone=(), geolocation=()",
   },
+  { key: "Content-Security-Policy", value: contentSecurityPolicy },
 ];
 
 const nextConfig: NextConfig = {

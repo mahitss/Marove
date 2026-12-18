@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   CLOCK_PROBE_COUNT,
   RECONNECT_MAX_ATTEMPTS,
+  isQueueVoteDirection,
+  isRateLimitedError,
   parseServerMessage,
   reconnectDelayMs,
 } from "./sync-protocol.ts";
@@ -22,7 +24,12 @@ test("parses every server message emitted by the Go hub", () => {
         serverTs: 1700000000000,
       }),
     ),
-    { type: "session:ready", clientId: "c_abc123", serverTs: 1700000000000 },
+    {
+      type: "session:ready",
+      clientId: "c_abc123",
+      serverTs: 1700000000000,
+      authenticated: false,
+    },
   );
 
   assert.deepEqual(
@@ -230,4 +237,187 @@ test("computes bounded exponential reconnect delays", () => {
   assert.equal(reconnectDelayMs(6), 8000);
   assert.equal(reconnectDelayMs(100), 8000);
   assert.equal(reconnectDelayMs(0), 500);
+});
+
+test("parses queue:state broadcasts with validated items", () => {
+  const parsed = parseServerMessage(
+    JSON.stringify({
+      type: "queue:state",
+      roomId: "ABCD-EFGH",
+      revision: 3,
+      items: [
+        {
+          id: "c_host-1700000000000",
+          videoId: "dQw4w9WgXcQ",
+          addedBy: "user-123",
+          position: 0,
+          voteCount: 2,
+          status: "queued",
+        },
+        {
+          id: "c_other-1700000000001",
+          videoId: "M7lc1UVf-VE",
+          addedBy: "user-456",
+          position: 1,
+          voteCount: -1,
+          status: "playing",
+        },
+      ],
+      serverTs: 1700000000000,
+    }),
+  );
+  assert.deepEqual(parsed, {
+    type: "queue:state",
+    roomId: "ABCD-EFGH",
+    revision: 3,
+    items: [
+      {
+        id: "c_host-1700000000000",
+        videoId: "dQw4w9WgXcQ",
+        addedBy: "user-123",
+        position: 0,
+        voteCount: 2,
+        status: "queued",
+      },
+      {
+        id: "c_other-1700000000001",
+        videoId: "M7lc1UVf-VE",
+        addedBy: "user-456",
+        position: 1,
+        voteCount: -1,
+        status: "playing",
+      },
+    ],
+    serverTs: 1700000000000,
+  });
+
+  assert.deepEqual(
+    parseServerMessage(
+      JSON.stringify({
+        type: "queue:state",
+        roomId: "ABCD-EFGH",
+        revision: 4,
+        items: [],
+        serverTs: 1700000000000,
+      }),
+    ),
+    {
+      type: "queue:state",
+      roomId: "ABCD-EFGH",
+      revision: 4,
+      items: [],
+      serverTs: 1700000000000,
+    },
+  );
+});
+
+test("rejects queue:state with invalid YouTube IDs or malformed items", () => {
+  const base = {
+    type: "queue:state",
+    roomId: "ABCD-EFGH",
+    revision: 1,
+    serverTs: 1700000000000,
+  };
+  const validItem = {
+    id: "item-1",
+    videoId: "dQw4w9WgXcQ",
+    addedBy: "user-123",
+    position: 0,
+    voteCount: 0,
+    status: "queued",
+  };
+  for (const badItem of [
+    { ...validItem, videoId: "https://youtu.be/dQw4w9WgXcQ" },
+    { ...validItem, videoId: "dQw4w9WgXcQ!" },
+    { ...validItem, videoId: "short" },
+    { ...validItem, videoId: "" },
+    { ...validItem, id: "" },
+    { ...validItem, addedBy: "" },
+    { ...validItem, position: -1 },
+    { ...validItem, position: "0" },
+    { ...validItem, voteCount: "1" },
+    { ...validItem, status: "deleted" },
+    { ...validItem, status: "" },
+    null,
+  ]) {
+    const raw = JSON.stringify({ ...base, items: [badItem] });
+    assert.equal(
+      parseServerMessage(raw),
+      null,
+      `expected null for ${JSON.stringify(badItem)}`,
+    );
+  }
+  assert.equal(
+    parseServerMessage(JSON.stringify({ ...base, items: "not-an-array" })),
+    null,
+  );
+  assert.equal(
+    parseServerMessage(JSON.stringify({ ...base, revision: -1, items: [] })),
+    null,
+  );
+});
+
+test("parses authenticated session:ready identity fields", () => {
+  const parsed = parseServerMessage(
+    JSON.stringify({
+      type: "session:ready",
+      clientId: "c_abc123",
+      serverTs: 1700000000000,
+      authenticated: true,
+      userId: "user-123",
+      displayName: "Listener",
+      platformRole: "user",
+    }),
+  );
+  assert.deepEqual(parsed, {
+    type: "session:ready",
+    clientId: "c_abc123",
+    serverTs: 1700000000000,
+    authenticated: true,
+    userId: "user-123",
+    displayName: "Listener",
+    platformRole: "user",
+  });
+});
+
+test("parses error rates and detects rate-limit errors", () => {
+  const limited = parseServerMessage(
+    JSON.stringify({
+      type: "error:rate_limited",
+      code: "rate_limited",
+      message: "too many requests; slow down",
+    }),
+  );
+  assert.deepEqual(limited, {
+    type: "error:rate_limited",
+    code: "rate_limited",
+    message: "too many requests; slow down",
+  });
+  assert.ok(limited && limited.type === "error:rate_limited");
+  assert.equal(isRateLimitedError(limited), true);
+  assert.equal(
+    isRateLimitedError({ type: "error", code: "rate_limited", message: "x" }),
+    true,
+  );
+  assert.equal(
+    isRateLimitedError({ type: "error", code: "forbidden", message: "x" }),
+    false,
+  );
+
+  const unauthorized = parseServerMessage(
+    JSON.stringify({
+      type: "error:unauthorized",
+      code: "unauthorized",
+      message: "invalid, expired, or replayed ticket",
+    }),
+  );
+  assert.deepEqual(unauthorized, {
+    type: "error:unauthorized",
+    code: "unauthorized",
+    message: "invalid, expired, or replayed ticket",
+  });
+
+  assert.equal(isQueueVoteDirection("up"), true);
+  assert.equal(isQueueVoteDirection("down"), true);
+  assert.equal(isQueueVoteDirection("sideways"), false);
 });

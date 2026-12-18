@@ -7,14 +7,22 @@ import type {
   ErrorMessage,
   PlaybackControlMessage,
   PlaybackSyncMessage,
+  QueueAddMessage,
+  QueueRemoveMessage,
+  QueueSkipMessage,
+  QueueStateMessage,
+  QueueVoteDirection,
+  QueueVoteMessage,
   RoomStateMessage,
   ServerMessage,
+  SessionReadyMessage,
   TimePongMessage,
 } from "./sync-protocol.ts";
 import {
   CLOCK_PROBE_COUNT,
   PROTOCOL_TYPES,
   RECONNECT_MAX_ATTEMPTS,
+  isQueueVoteDirection,
   parseServerMessage,
   reconnectDelayMs,
 } from "./sync-protocol.ts";
@@ -38,6 +46,9 @@ export type SyncClientCallbacks = {
   onCalibration?: (calibration: ClockCalibration) => void;
   onRoomState?: (message: RoomStateMessage) => void;
   onPlaybackSync?: (message: PlaybackSyncMessage) => void;
+  onQueueState?: (message: QueueStateMessage) => void;
+  /** Fired for every session:ready frame, including post-auth identity. */
+  onReady?: (message: SessionReadyMessage) => void;
   onServerError?: (message: ErrorMessage) => void;
   /** Fired when the server rejects or does not support the auth ticket. */
   onAuthRequired?: () => void;
@@ -120,6 +131,8 @@ export class SyncClient {
       onCalibration: options.onCalibration,
       onRoomState: options.onRoomState,
       onPlaybackSync: options.onPlaybackSync,
+      onQueueState: options.onQueueState,
+      onReady: options.onReady,
       onServerError: options.onServerError,
       onAuthRequired: options.onAuthRequired,
     };
@@ -188,13 +201,6 @@ export class SyncClient {
     if (videoId !== undefined && !isValidYouTubeVideoId(videoId)) {
       return false;
     }
-    if (
-      !this.socket ||
-      this.socket.readyState !== this.WebSocketImpl.OPEN ||
-      this.sessionId === null
-    ) {
-      return false;
-    }
     const message: PlaybackControlMessage = {
       type: "playback:control",
       action,
@@ -202,6 +208,50 @@ export class SyncClient {
     };
     if (videoId !== undefined) {
       message.videoId = videoId;
+    }
+    return this.sendCommand(message);
+  }
+
+  /** Adds a validated 11-character YouTube video ID to the room queue. */
+  sendQueueAdd(videoId: string): boolean {
+    if (!isValidYouTubeVideoId(videoId)) {
+      return false;
+    }
+    const message: QueueAddMessage = { type: "queue:add", videoId };
+    return this.sendCommand(message);
+  }
+
+  /** Casts or changes the caller's vote on a queue item. */
+  sendQueueVote(itemId: string, direction: QueueVoteDirection): boolean {
+    if (itemId.trim() === "" || !isQueueVoteDirection(direction)) {
+      return false;
+    }
+    const message: QueueVoteMessage = { type: "queue:vote", itemId, direction };
+    return this.sendCommand(message);
+  }
+
+  /** Removes a queue item (server restricts to the room host). */
+  sendQueueRemove(itemId: string): boolean {
+    if (itemId.trim() === "") {
+      return false;
+    }
+    const message: QueueRemoveMessage = { type: "queue:remove", itemId };
+    return this.sendCommand(message);
+  }
+
+  /** Skips the currently playing queue item (server restricts to the host). */
+  sendQueueSkip(): boolean {
+    const message: QueueSkipMessage = { type: "queue:skip" };
+    return this.sendCommand(message);
+  }
+
+  private sendCommand(message: ClientMessage): boolean {
+    if (
+      !this.socket ||
+      this.socket.readyState !== this.WebSocketImpl.OPEN ||
+      this.sessionId === null
+    ) {
+      return false;
     }
     return this.sendMessage(message);
   }
@@ -236,7 +286,7 @@ export class SyncClient {
       }
       // When authenticated, exchange the ticket as the first frame before any
       // room or clock traffic. The server replies with session:ready (auth
-      // OK) or error:unauthenticated. Servers that predate auth ignore the
+      // OK) or error:unauthorized. Servers that predate auth ignore the
       // frame with error:unknown_type; we fall back to guest mode below.
       if (this.ticket) {
         this.sendMessage({
@@ -284,13 +334,18 @@ export class SyncClient {
       case "session:ready":
         this.awaitingAuth = false;
         this.reconnectAttempt = 0;
-        this.setSession(message.clientId);
-        this.emitStatus("connected", 0, null);
-        this.sendMessage({
-          type: "room:join",
-          roomId: this.roomId,
-        });
-        this.sendClockProbes();
+        this.callbacks.onReady?.(message);
+        if (this.sessionId === null) {
+          // First ready for this socket: join the room and start clock probes.
+          // A follow-up authenticated session:ready only refreshes identity.
+          this.setSession(message.clientId);
+          this.emitStatus("connected", 0, null);
+          this.sendMessage({
+            type: "room:join",
+            roomId: this.roomId,
+          });
+          this.sendClockProbes();
+        }
         break;
       case "time:pong":
         this.handleTimePong(message);
@@ -301,11 +356,15 @@ export class SyncClient {
       case "playback:sync":
         this.callbacks.onPlaybackSync?.(message);
         break;
+      case "queue:state":
+        this.callbacks.onQueueState?.(message);
+        break;
       case "error":
       case "error:forbidden":
+      case "error:rate_limited":
         this.callbacks.onServerError?.(message);
         break;
-      case "error:unauthenticated":
+      case "error:unauthorized":
         this.handleAuthError(message);
         break;
       case "room:left":

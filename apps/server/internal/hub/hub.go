@@ -367,7 +367,11 @@ func (h *Hub) handleMessage(c *client, receivedAt int64, payload []byte) {
 	if h.rateLimiter != nil && msg.Type != TypeAuthExchange {
 		key := fmt.Sprintf("msg:%s:%s", msg.Type, c.id)
 		if !h.rateLimiter.Allow(key) {
-			h.sendErrorMessage(c, "rate_limited", "too many requests; slow down")
+			h.sendToClient(c, ErrorMessage{
+				Type:    TypeErrorRateLimited,
+				Code:    "rate_limited",
+				Message: "too many requests; slow down",
+			})
 			return
 		}
 	}

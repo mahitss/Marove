@@ -21,15 +21,45 @@ export const PROTOCOL_TYPES = {
   playbackControl: "playback:control",
   playbackSync: "playback:sync",
   authExchange: "auth:exchange",
+  queueAdd: "queue:add",
+  queueVote: "queue:vote",
+  queueRemove: "queue:remove",
+  queueSkip: "queue:skip",
+  queueState: "queue:state",
   error: "error",
   errorForbidden: "error:forbidden",
-  errorUnauthenticated: "error:unauthenticated",
+  errorUnauthorized: "error:unauthorized",
+  errorRateLimited: "error:rate_limited",
 } as const;
+
+export type QueueVoteDirection = "up" | "down";
+export type QueueItemStatus = "queued" | "playing" | "played" | "removed";
+
+export type QueueItem = {
+  id: string;
+  videoId: string;
+  addedBy: string;
+  position: number;
+  voteCount: number;
+  status: QueueItemStatus;
+};
+
+export type QueueStateMessage = {
+  type: "queue:state";
+  roomId: string;
+  revision: number;
+  items: QueueItem[];
+  serverTs: number;
+};
 
 export type SessionReadyMessage = {
   type: "session:ready";
   clientId: string;
   serverTs: number;
+  authenticated: boolean;
+  userId?: string;
+  displayName?: string;
+  platformRole?: string;
 };
 
 export type TimePongMessage = {
@@ -40,7 +70,11 @@ export type TimePongMessage = {
 };
 
 export type ErrorMessage = {
-  type: "error" | "error:forbidden" | "error:unauthenticated";
+  type:
+    | "error"
+    | "error:forbidden"
+    | "error:unauthorized"
+    | "error:rate_limited";
   code?: string;
   message: string;
 };
@@ -78,7 +112,8 @@ export type ServerMessage =
   | ErrorMessage
   | RoomLeftMessage
   | RoomStateMessage
-  | PlaybackSyncMessage;
+  | PlaybackSyncMessage
+  | QueueStateMessage;
 export type TimePingMessage = {
   type: "time:ping";
   clientSentAt: number;
@@ -106,12 +141,36 @@ export type PlaybackControlMessage = {
   videoId?: string;
 };
 
+export type QueueAddMessage = {
+  type: "queue:add";
+  videoId: string;
+};
+
+export type QueueVoteMessage = {
+  type: "queue:vote";
+  itemId: string;
+  direction: QueueVoteDirection;
+};
+
+export type QueueRemoveMessage = {
+  type: "queue:remove";
+  itemId: string;
+};
+
+export type QueueSkipMessage = {
+  type: "queue:skip";
+};
+
 export type ClientMessage =
   | AuthExchangeMessage
   | TimePingMessage
   | RoomJoinMessage
   | RoomLeaveMessage
-  | PlaybackControlMessage;
+  | PlaybackControlMessage
+  | QueueAddMessage
+  | QueueVoteMessage
+  | QueueRemoveMessage
+  | QueueSkipMessage;
 
 export const CLOCK_PROBE_COUNT = 3;
 export const RECONNECT_BASE_DELAY_MS = 500;
@@ -149,6 +208,54 @@ function isValidVideoId(value: unknown): value is string {
 
 export function isPlaybackAction(value: unknown): value is PlaybackAction {
   return value === "play" || value === "pause" || value === "seek";
+}
+
+export function isQueueVoteDirection(
+  value: unknown,
+): value is QueueVoteDirection {
+  return value === "up" || value === "down";
+}
+
+export function isQueueItemStatus(value: unknown): value is QueueItemStatus {
+  return (
+    value === "queued" ||
+    value === "playing" ||
+    value === "played" ||
+    value === "removed"
+  );
+}
+
+/** True for server rate-limit errors (error:rate_limited or legacy code). */
+export function isRateLimitedError(message: ErrorMessage): boolean {
+  return (
+    message.type === "error:rate_limited" ||
+    (message.type === "error" && message.code === "rate_limited")
+  );
+}
+
+function parseQueueItem(value: unknown): QueueItem | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  if (
+    !isNonEmptyString(value.id) ||
+    !isValidVideoId(value.videoId) ||
+    !isNonEmptyString(value.addedBy) ||
+    !isFiniteNumber(value.position) ||
+    value.position < 0 ||
+    !isFiniteNumber(value.voteCount) ||
+    !isQueueItemStatus(value.status)
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    videoId: value.videoId,
+    addedBy: value.addedBy,
+    position: value.position,
+    voteCount: value.voteCount,
+    status: value.status,
+  };
 }
 
 function parsePlaybackState(value: unknown): PlaybackState | null {
@@ -198,11 +305,22 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       ) {
         return null;
       }
-      return {
+      const ready: SessionReadyMessage = {
         type: "session:ready",
         clientId: decoded.clientId,
         serverTs: decoded.serverTs,
+        authenticated: decoded.authenticated === true,
       };
+      if (isNonEmptyString(decoded.userId)) {
+        ready.userId = decoded.userId;
+      }
+      if (isNonEmptyString(decoded.displayName)) {
+        ready.displayName = decoded.displayName;
+      }
+      if (isNonEmptyString(decoded.platformRole)) {
+        ready.platformRole = decoded.platformRole;
+      }
+      return ready;
     }
     case PROTOCOL_TYPES.timePong: {
       if (
@@ -275,9 +393,36 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       }
       return message;
     }
+    case PROTOCOL_TYPES.queueState: {
+      if (
+        !isNonEmptyString(decoded.roomId) ||
+        !isFiniteNumber(decoded.revision) ||
+        decoded.revision < 0 ||
+        !Array.isArray(decoded.items) ||
+        !isFiniteNumber(decoded.serverTs)
+      ) {
+        return null;
+      }
+      const items: QueueItem[] = [];
+      for (const rawItem of decoded.items) {
+        const item = parseQueueItem(rawItem);
+        if (!item) {
+          return null;
+        }
+        items.push(item);
+      }
+      return {
+        type: "queue:state",
+        roomId: decoded.roomId,
+        revision: decoded.revision,
+        items,
+        serverTs: decoded.serverTs,
+      };
+    }
     case PROTOCOL_TYPES.error:
     case PROTOCOL_TYPES.errorForbidden:
-    case PROTOCOL_TYPES.errorUnauthenticated: {
+    case PROTOCOL_TYPES.errorUnauthorized:
+    case PROTOCOL_TYPES.errorRateLimited: {
       if (typeof decoded.message !== "string") {
         return null;
       }

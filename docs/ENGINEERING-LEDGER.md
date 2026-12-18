@@ -1,7 +1,7 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-17 (M001.4a)
+- **Last updated:** 2026-12-18 (M002.4)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
 > Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA (`1228ae7…`), M001.3 commit SHA (`9377f12…`), and M002.1 commit SHA (`94c7fa5…`) are recorded below after approval/merge. The M001.4a docs commit SHA is recorded in the M001.4a completion report and can be appended once the branch is approved/merged.
@@ -12,12 +12,13 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M001.4b, commit `a920fd6fc0fa9238339c40401292d8ddb067054e` (pushed to `origin/main`) |
-| Active working branch | `feat/m002-2-web-bff-admin` (created from `main` at `a920fd6`) |
+| Approved baseline on `main` | M002.2, commit `4fcee66` (pushed to `origin/main`) |
+| Local `main` | `510ce2f` — includes M002.3 (fast-forwarded locally; not pushed) |
+| Active working branch | `feat/m002-4-queue-ui-csp` (created from `main` at `510ce2f`) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `a920fd6fc0fa9238339c40401292d8ddb067054e` — M001.4b merged |
-| Current milestone | M002.2 — Next.js BFF Auth Cookies, WS Ticket Exchange & Protected /admin Console; implemented on branch `feat/m002-2-web-bff-admin` at `971c540`, awaiting review |
-| Next gated implementation milestone | M002.2 review/merge |
+| Remote `main` | `4fcee66` — M002.2 merged (pushed) |
+| Current milestone | M002.4 — Live Queue UI Wiring, CSP Hardening & Race-Detector Verification; implemented on branch `feat/m002-4-queue-ui-csp`, awaiting review |
+| Next gated implementation milestone | M002.4 review/merge |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -270,9 +271,43 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - Staged secret-pattern scan → `0` matches; `db/migrations/` changes → `0`; `.env*` files staged → `0`; binaries staged → `0`.
 - **Not changed (intentional):** zero changes to `apps/server/` or `db/migrations/`; root `.env.example`; `go.mod`/`go.sum`; `pnpm-lock.yaml`; no `NEXT_PUBLIC_*` server secrets; no credentials or secrets in code/docs.
 - **Dependencies added:** none (no new web runtime dependencies).
-- **Open questions / unverified items:** live Supabase Auth login flow pending deployed project keys and `NEXT_PUBLIC_SUPABASE_URL`/`NEXT_PUBLIC_SUPABASE_ANON_KEY` configuration; server-side `auth:exchange` hub handling in `apps/server` is not yet implemented (client sends `auth:exchange`; current server responds with anonymous `session:ready`, preserving guest mode); live Supabase Postgres migrations not yet executed.
-- **Commit SHA / push:** Not embeddable here; recorded in this commit. Feature branch remains local pending review; **not merged into `main`; not pushed**.
-- **Next gate:** Independent review of M002.2, then explicit merge/push authorization.
+- **Open questions / unverified items:** live Supabase Auth login flow pending deployed project keys and `NEXT_PUBLIC_SUPABASE_URL`/`NEXT_PUBLIC_SUPABASE_ANON_KEY` configuration; server-side `auth:exchange` hub handling in `apps/server` is not yet implemented at M002.2 time (implemented in M002.3); live Supabase Postgres migrations not yet executed.
+- **Approval / merge evidence:** Local `main`, `origin/main`, and `feat/m002-2-web-bff-admin` converged at `4fcee66` (`docs(ledger): record M001.4b approval and M002.2 implementation evidence`); fast-forward merged and pushed to `origin/main`.
+
+### M002.3 — Go Hub `auth:exchange`, Collaborative Queue & Per-Client Rate Limiting
+
+- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (fast-forwarded into local `main` at `510ce2f`; not pushed to `origin/main`).
+- **Commit SHA:** `510ce2fdf1d8a9a730476ae89d449bfd0b0da3d6` (`feat(hub): add WS auth:exchange, collaborative queue & per-client rate limiting`).
+- **Scope executed (`apps/server`):**
+  - `internal/hub/protocol.go`: added `auth:exchange`, `queue:add`, `queue:vote`, `queue:remove`, `queue:skip`, `queue:state`, `error:rate_limited`, `error:unauthorized`; queue item/state messages mirroring the DB schema fields.
+  - `internal/hub/hub.go`: consumes single-use WS tickets via `auth:exchange` and rebinds verified identity (`session:ready` with `authenticated`, `userId`, `displayName`, `platformRole`); denies guest playback/queue writes (`error:forbidden`); enforces host authorization for playback/remove/skip; collaborative queue with strict 11-char `videoId` validation, 50-item cap, one vote per user per item with direction changes, removed items filtered from broadcasts; per-client message rate limiter returning `{"type":"error:rate_limited","code":"rate_limited",...}`.
+  - `internal/security/ratelimit.go` (new): token-bucket per-key `RateLimiter` (lazy sweep) and `ConnectionTracker` helper.
+  - `cmd/marove/main.go`: wires `hub.WithTicketStore`, `hub.WithRateLimiter` (10 tokens/sec, burst 20 per key).
+  - `internal/hub/auth_queue_test.go` (new), `hub_test.go`, `protocol.go`: unit/WebSocket tests for auth exchange, replay/expiry rejection, guest denial, queue add/vote/remove/skip/cap/validation, rate limiting.
+- **Verification evidence (`apps/server`):** `gofmt -l .` clean, `go vet ./...` exit 0, `go build ./...` exit 0, `go test -count=1 ./...` exit 0. `go test -race` clearance was deferred because cgo/`cc1` was initially unavailable; cleared in M002.4 below.
+- **Not changed:** zero `db/migrations/` changes; no new Go or npm dependencies; no secrets.
+
+### M002.4 — Live Queue UI Wiring, CSP Hardening & Race-Detector Verification
+
+- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (on branch `feat/m002-4-queue-ui-csp`; not merged, not pushed).
+- **Type:** Implementation & security hardening.
+- **Branch:** `feat/m002-4-queue-ui-csp`, started from `main` at `510ce2fdf1d8a9a730476ae89d449bfd0b0da3d6`.
+- **Commit SHA:** recorded in this commit's report (branch commit, not merged).
+- **Scope executed:**
+  - `apps/web/lib/sync-protocol.ts`: typed `queue:state` parser with strict item validation (11-char `videoId`, statuses `queued|playing|played|removed`, ids/addedBy/position/voteCount); client message types for `queue:add`, `queue:vote`, `queue:remove`, `queue:skip`; `error:rate_limited` / `error:unauthorized` aligned with `protocol.go`; optional authenticated identity fields on `session:ready`; `isRateLimitedError` helper.
+  - `apps/web/lib/sync-client.ts`: senders `sendQueueAdd` (strict `isValidYouTubeVideoId`), `sendQueueVote`, `sendQueueRemove`, `sendQueueSkip`; `onQueueState` and `onReady` callbacks; `session:ready` identity refresh no longer resends `room:join`/clock probes; `error:unauthorized` handled as auth-required.
+  - `apps/web/lib/use-sync-room.ts`: exposes queue state, verified identity, and queue command senders with offline/validation errors; clears state on room changes; resets auth identity on disconnect.
+  - `apps/web/app/room/[code]/room-client.tsx`: white `#ffffff` Queue / Listeners tabbed panel on the right; two-column layout preserved; Guest read-only prompt with `/login` link; Listener add (raw YouTube link or ID validated via `extractYouTubeVideoId`), upvote/downvote; Host skip/remove; loading/empty states with zero placeholder songs; top-level error alert distinguishing `error:rate_limited` ("Rate limited") and `error:forbidden` ("Action not allowed").
+  - `apps/web/lib/csp.ts` (new) + `apps/web/next.config.ts`: build-time Content Security Policy (R-013) with no `'unsafe-eval'` in production; documented `'unsafe-inline'` for Next.js inline bootstrap scripts and Tailwind/Next inline styles; YouTube IFrame API origins allowlisted; `connect-src` limited to `'self'` plus exact configured sync origin (ws/wss + matching http/https for `/healthz`).
+  - `apps/server/internal/hub/hub.go` + `auth_queue_test.go`: rate-limit errors now emitted as `type: "error:rate_limited"` (matching `protocol.go`).
+  - `apps/web/lib/sync-protocol.test.ts`, `sync-client.test.ts`, `csp.test.ts` (new): unit tests for queue:state parsing, invalid YouTube ID rejection, `error:rate_limited` handling, auth-ready identity refresh, and CSP generation.
+  - `docs/ENGINEERING-LEDGER.md`: recorded M002.3 (`510ce2f`), R-013 resolution, and this M002.4 entry.
+- **Verification evidence (`apps/web`):** `pnpm test` → 52 passed / 0 failed (exit 0); `pnpm lint` → 0 errors, 1 pre-existing unused-parameter warning in `sync-client.test.ts` (exit 0); `pnpm exec tsc --noEmit` → exit 0; `pnpm build` → exit 0 (14 routes compiled); `pnpm audit --audit-level moderate` → `No known vulnerabilities found` (exit 0).
+- **Verification evidence (`apps/server`):** `C:\Users\pc\w64devkit\w64devkit\bin` prepended to `PATH`, `CGO_ENABLED=1`; `gcc.exe (GCC) 16.2.0`; `go version go1.27.5 windows/amd64`; `gofmt -l .` clean; `go vet ./...` exit 0; `go test -count=1 ./...` all packages `ok` (exit 0); `go test -race -count=1 ./...` all packages `ok` (exit 0) — **M002.3 race conditional cleared**.
+- **Security & CSP summary:** `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://www.youtube.com https://www.youtube-nocookie.com https://s.ytimg.com; font-src 'self' data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' <derived sync origins>; manifest-src 'self'` (dev-only additionally allows `'unsafe-eval'` and `ws:`/`wss:` for HMR). Only validated 11-char YouTube IDs reach the player/queue item rendering; zero localStorage tokens; no secrets in `NEXT_PUBLIC_*`; staged secret scan 0 matches.
+- **Not changed:** zero `db/migrations/` changes; no new npm dependencies; no committed `.env*` or binaries.
+- **Known limitations / unverified items:** live two-tab browser E2E against a running hub not automated (R-014); queue shows validated video IDs (no fetched titles — no extra third-party origin or fake metadata); DJ grants/room settings remain future milestones; deployment pending M003.
+- **Next gate:** independent review of M002.4, then explicit merge/push authorization.
 
 ## 5. Open Risks and Follow-Ups
 
@@ -290,10 +325,10 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | R-010 | Web supporting package pins were not locked. | Low | Locked in `apps/web/pnpm-lock.yaml` during M001.2; review exact pins in D-009/M001.2 entry. | Closed in M001.2 |
 | R-011 | Platform Admin audit storage/retention not yet designed. | Medium | Admin audit ADR before admin features. | Resolved by design — ADR-003 specifies append-only `admin_audit_logs` with revokes/RLS/trigger/fail-closed writes (pending approval); retention/export policy still open |
 | R-012 | ESLint 10.17.0 is outside peer dependency ranges declared by `eslint-plugin-import@2.32.0`, `eslint-plugin-jsx-a11y@6.10.2`, and `eslint-plugin-react@7.37.5`; `pnpm peers check` reports warnings. ESLint 9 is deprecated upstream. | Low | Monitor upstream releases; lint verified passing on current code; revisit dependency versions when plugins support ESLint 10. | Open — accepted for M001.2 |
-| R-013 | No Content Security Policy (CSP) yet; only baseline response headers are configured. | Medium | Add a reviewed CSP (including YouTube IFrame requirements where needed) before production release. | Open — M002.1 keeps baseline headers only; CSP deferred to a later security gate |
+| R-013 | No Content Security Policy (CSP) yet; only baseline response headers are configured. | Medium | Add a reviewed CSP (including YouTube IFrame requirements where needed) before production release. | **Resolved in M002.4** - strict build-time CSP in `apps/web/lib/csp.ts` + `next.config.ts`; no `'unsafe-eval'` in production; `'unsafe-inline'` documented for Next.js inline bootstrap scripts and Tailwind/Next styles; YouTube IFrame hosts allowlisted; `connect-src` limited to `'self'` + configured sync origin |
 | R-014 | Web app is not deployed to Vercel and has no automated E2E/a11y browser test suite. Automated unit tests cover pure client env/clock/playback/room-code/protocol/YouTube parsing (23 tests in M002.1); live two-tab sync was verified manually against the local Go server. | Medium | Deploy only with authorization; expand automated browser coverage in a later gate. | Open |
 | R-015 | Sync hub state is ephemeral in-memory; restart loses rooms/playback. Host authority is a temporary connection-bound first-joiner role with automatic promotion, not authenticated or durable ownership. M002.1 UI follows this: a reconnecting former host receives a new `clientId` and appears as a listener until the server promotes them. | Medium | Persistence/auth/room ownership milestones; reconnect snapshot design. | Open — accepted for M001.3/M002.1; ADR-002/ADR-003 design durable ownership/playback snapshot, runtime integration still pending M001.4b+ |
-| R-016 | Sync server has no per-IP/session connection or message rate limits, room member cap, or application ping/pong keepalive yet; current protections are a 4 KiB read limit, bounded send queue (32), 5s write timeout, and room-ID validation. | Medium | Rate limiting/hardening gate (THREAT-MODEL §6.5) before production. | Open |
+| R-016 | Sync server has no per-IP/session connection or message rate limits, room member cap, or application ping/pong keepalive yet; current protections are a 4 KiB read limit, bounded send queue (32), 5s write timeout, and room-ID validation. | Medium | Rate limiting/hardening gate (THREAT-MODEL §6.5) before production. | **Partially mitigated in M002.3** — per-client message token-bucket rate limiter wired in hub (`error:rate_limited`, 10/sec, burst 20); per-IP connection cap, room member cap, and keepalive still open |
 | R-017 | Sync server is not deployed to Render and has not been load-tested; verification is local unit/integration tests plus a local binary smoke test. | Medium | Deployment/load-test gate with explicit authorization. | Open |
 | R-018 | Race-detector tests on the bootstrap Windows host need `CGO_ENABLED=1` and a GCC with `cc1`; the default `.cargo\bin\gcc.exe` shim fails, so w64devkit GCC 16.2.0 must be prepended to `PATH`. | Low | Developer environment note; no runtime impact. | Documented |
 | R-019 | M002.1 added an optional `videoId` field to the playback protocol so hosts can select YouTube videos; server support is additive and validated, but video selection remains ephemeral with in-memory room state and older clients would ignore the field. | Low | Persistence milestone or protocol versioning when long-lived rooms are added. | Open — accepted for M002.1; ADR-002 persists validated `current_video_id` in saved rooms when M001.4b+ integrates storage |
@@ -369,6 +404,31 @@ pnpm build
 pnpm audit --audit-level moderate
 # Secret-pattern scan over staged diff must return 0 matches; confirm apps/web/ only:
 git diff --cached --name-only | Where-Object { $_ -like 'apps/web/*' }
+```
+
+Run from `C:\dev\marove\apps\web` for M002.4 (branch `feat/m002-4-queue-ui-csp`):
+
+```powershell
+pnpm test
+pnpm lint
+pnpm exec tsc --noEmit
+pnpm build
+pnpm audit --audit-level moderate
+# Secret-pattern scan over staged diff must return 0 matches; confirm scoped files:
+git diff --cached --name-only
+```
+
+Run from `C:\dev\marove\apps\server` for M002.3/M002.4 race-detector verification (branch base `510ce2f`):
+
+```powershell
+$env:PATH = 'C:\Users\pc\w64devkit\w64devkit\bin;' + $env:PATH
+$env:CGO_ENABLED = '1'
+gcc --version
+go version
+gofmt -l .
+go vet ./...
+go test -count=1 ./...
+go test -race -count=1 ./...
 ```
 
 Run from `C:\dev\marove` for the M002.1 live two-terminal check (temporary `apps/web/.env.local` is git-ignored; remove after testing):

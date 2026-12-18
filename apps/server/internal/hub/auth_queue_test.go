@@ -482,7 +482,7 @@ func TestRateLimiting(t *testing.T) {
 		if err := json.Unmarshal(payload, &envelope); err != nil {
 			continue
 		}
-		if envelope.Type == TypeError && envelope.Code == "rate_limited" {
+		if envelope.Type == TypeErrorRateLimited && envelope.Code == "rate_limited" {
 			rateLimited = true
 			break
 		}

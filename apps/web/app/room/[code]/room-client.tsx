@@ -10,7 +10,13 @@ import {
 } from "@/components/youtube-player";
 import { DRIFT_THRESHOLD_SECONDS } from "@/lib/playback";
 import { isValidRoomCode, normalizeRoomCode } from "@/lib/room-code";
-import { RECONNECT_MAX_ATTEMPTS } from "@/lib/sync-protocol";
+import {
+  isRateLimitedError,
+  RECONNECT_MAX_ATTEMPTS,
+  type ErrorMessage,
+  type QueueItem,
+  type QueueVoteDirection,
+} from "@/lib/sync-protocol";
 import {
   useSyncRoom,
   type RoomConnectionStatus,
@@ -18,6 +24,25 @@ import {
 import { extractYouTubeVideoId, isValidYouTubeVideoId } from "@/lib/youtube";
 
 const DRIFT_TOLERANCE_MS = Math.round(DRIFT_THRESHOLD_SECONDS * 1000);
+
+const tabBaseClasses =
+  "inline-flex h-9 flex-1 items-center justify-center rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950";
+
+function serverErrorTitle(error: ErrorMessage): string {
+  if (isRateLimitedError(error)) {
+    return "Rate limited";
+  }
+  if (error.type === "error:forbidden") {
+    return "Action not allowed";
+  }
+  if (error.type === "error:unauthorized") {
+    return "Sign-in required";
+  }
+  if (error.code === "offline") {
+    return "Not connected";
+  }
+  return "Sync error";
+}
 
 const INPUT_CLASSES =
   "h-10 w-full min-w-0 rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 outline-none placeholder:text-neutral-400 focus-visible:border-neutral-950 focus-visible:ring-2 focus-visible:ring-neutral-950/10 disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-50 disabled:text-neutral-400";
@@ -54,12 +79,16 @@ function connectionLabel(status: RoomConnectionStatus, attempt: number): string 
   }
 }
 
-function roleBadgeClasses(role: "host" | "listener" | "pending"): string {
+function roleBadgeClasses(
+  role: "host" | "listener" | "guest" | "pending",
+): string {
   switch (role) {
     case "host":
       return "bg-neutral-950 text-white";
     case "listener":
       return "border border-neutral-300 bg-white text-neutral-900";
+    case "guest":
+      return "border border-neutral-300 bg-neutral-50 text-neutral-700";
     case "pending":
       return "border border-neutral-200 bg-neutral-50 text-neutral-600";
   }
@@ -69,14 +98,23 @@ export function RoomClient({ code }: { code: string }) {
   const normalizedCode = normalizeRoomCode(code);
   const validCode = isValidRoomCode(normalizedCode);
 
-  const { snapshot, sendControl, reconnectNow } = useSyncRoom(
-    validCode ? normalizedCode : null,
-  );
+  const {
+    snapshot,
+    sendControl,
+    sendQueueAdd,
+    sendQueueVote,
+    sendQueueRemove,
+    sendQueueSkip,
+    reconnectNow,
+  } = useSyncRoom(validCode ? normalizedCode : null);
   const playerRef = useRef<YouTubePlayerHandle | null>(null);
   const [loadInput, setLoadInput] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [seekInput, setSeekInput] = useState("");
   const [seekError, setSeekError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"queue" | "listeners">("queue");
+  const [queueInput, setQueueInput] = useState("");
+  const [queueInputError, setQueueInputError] = useState<string | null>(null);
 
   if (!validCode) {
     return (
@@ -119,7 +157,9 @@ export function RoomClient({ code }: { code: string }) {
 
   const connected =
     snapshot.status === "connected" && snapshot.sessionId !== null;
+  const authenticated = snapshot.authenticated;
   const isHost =
+    authenticated &&
     snapshot.sessionId !== null &&
     snapshot.roomState !== null &&
     snapshot.sessionId === snapshot.roomState.hostId;
@@ -131,11 +171,13 @@ export function RoomClient({ code }: { code: string }) {
       : null;
   const hasVideo = videoId !== null;
 
-  const role: "host" | "listener" | "pending" =
+  const role: "host" | "listener" | "guest" | "pending" =
     snapshot.roomState && snapshot.sessionId
-      ? isHost
-        ? "host"
-        : "listener"
+      ? !authenticated
+        ? "guest"
+        : isHost
+          ? "host"
+          : "listener"
       : "pending";
 
   const roleLabel =
@@ -143,13 +185,15 @@ export function RoomClient({ code }: { code: string }) {
       ? "Host"
       : role === "listener"
         ? "Listener"
-        : snapshot.status === "unconfigured"
-          ? "Sync offline"
-          : snapshot.status === "disconnected"
-            ? "Offline"
-            : snapshot.status === "reconnecting"
-              ? "Reconnecting…"
-              : "Joining room…";
+        : role === "guest"
+          ? "Guest · read-only"
+          : snapshot.status === "unconfigured"
+            ? "Sync offline"
+            : snapshot.status === "disconnected"
+              ? "Offline"
+              : snapshot.status === "reconnecting"
+                ? "Reconnecting…"
+                : "Joining room…";
 
   let telemetryLabel: string;
   let telemetryDotClass: string;
@@ -182,19 +226,26 @@ export function RoomClient({ code }: { code: string }) {
 
   const transportDisabledReason = !connected
     ? connectionReason
-    : !isHost
-      ? "Only the host can control playback."
-      : !hasVideo
-        ? "Load a YouTube video first."
-        : null;
+    : !authenticated
+      ? "Guests are read-only. Sign in to control playback."
+      : !isHost
+        ? "Only the host can control playback."
+        : !hasVideo
+          ? "Load a YouTube video first."
+          : null;
 
   const loaderDisabledReason = !connected
     ? connectionReason
-    : !isHost
-      ? "Only the host can load or change the YouTube video."
-      : null;
+    : !authenticated
+      ? "Guests are read-only. Sign in as the host to load or change the YouTube video."
+      : !isHost
+        ? "Only the host can load or change the YouTube video."
+        : null;
 
   const participants = snapshot.roomState?.participants ?? [];
+  const queueItems: QueueItem[] = (snapshot.queue?.items ?? []).filter(
+    (item) => item.status !== "removed" && isValidYouTubeVideoId(item.videoId),
+  );
 
   function handlePlay() {
     if (transportDisabledReason !== null) {
@@ -247,6 +298,45 @@ export function RoomClient({ code }: { code: string }) {
     }
   }
 
+  function handleQueueAdd(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!connected || !authenticated) {
+      return;
+    }
+    const extracted = extractYouTubeVideoId(queueInput);
+    if (!extracted) {
+      setQueueInputError(
+        "Enter a valid YouTube URL or an 11-character video ID.",
+      );
+      return;
+    }
+    setQueueInputError(null);
+    if (sendQueueAdd(extracted)) {
+      setQueueInput("");
+    }
+  }
+
+  function handleQueueVote(itemId: string, direction: QueueVoteDirection) {
+    if (!connected || !authenticated) {
+      return;
+    }
+    sendQueueVote(itemId, direction);
+  }
+
+  function handleQueueRemove(itemId: string) {
+    if (!connected || !isHost) {
+      return;
+    }
+    sendQueueRemove(itemId);
+  }
+
+  function handleQueueSkip() {
+    if (!connected || !isHost) {
+      return;
+    }
+    sendQueueSkip();
+  }
+
   const connectionStatusLine = connectionLabel(
     snapshot.status,
     snapshot.reconnectAttempt,
@@ -294,6 +384,27 @@ export function RoomClient({ code }: { code: string }) {
           <p className="mt-1 text-red-700">
             Set NEXT_PUBLIC_SYNC_URL in apps/web/.env.local (for example
             ws://localhost:8080/ws) and restart the web app.
+          </p>
+        </div>
+      )}
+
+      {snapshot.serverError && (
+        <div
+          role="alert"
+          data-server-error-type={snapshot.serverError.type}
+          data-server-error-code={snapshot.serverError.code ?? ""}
+          className={`mb-6 rounded-2xl border px-4 py-3 text-sm leading-6 ${
+            isRateLimitedError(snapshot.serverError)
+              ? "border-amber-300 bg-amber-50 text-amber-900"
+              : "border-red-200 bg-red-50 text-red-800"
+          }`}
+        >
+          <p className="font-semibold">
+            {serverErrorTitle(snapshot.serverError)}
+          </p>
+          <p className="mt-1">
+            {snapshot.serverError.message}
+            {snapshot.serverError.code ? ` (${snapshot.serverError.code})` : ""}
           </p>
         </div>
       )}
@@ -369,18 +480,6 @@ export function RoomClient({ code }: { code: string }) {
                   ? "You are the host. Playback controls are live; load a video below."
                   : "You are the host. Play, pause, seek, and video changes apply to everyone in the room."}
             </p>
-
-            {snapshot.serverError && (
-              <p
-                role="alert"
-                className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium leading-5 text-red-700"
-              >
-                {snapshot.serverError.message}
-                {snapshot.serverError.code
-                  ? ` (${snapshot.serverError.code})`
-                  : ""}
-              </p>
-            )}
 
             <div className="mt-4 space-y-4">
               <div className="flex flex-wrap items-center gap-2">
@@ -598,56 +697,292 @@ export function RoomClient({ code }: { code: string }) {
           </section>
 
           <section
-            aria-labelledby="listeners-heading"
+            aria-label="Queue and listeners"
             className="rounded-2xl border border-neutral-200 bg-white p-5"
           >
-            <div className="flex items-center justify-between gap-3">
-              <h2
-                id="listeners-heading"
-                className="text-sm font-semibold text-neutral-950"
+            <div
+              role="tablist"
+              aria-label="Queue and listeners"
+              className="flex gap-1 rounded-xl border border-neutral-200 bg-neutral-50 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                id="queue-tab"
+                aria-selected={activeTab === "queue"}
+                aria-controls="queue-panel"
+                onClick={() => setActiveTab("queue")}
+                className={`${tabBaseClasses} ${
+                  activeTab === "queue"
+                    ? "bg-white text-neutral-950 shadow-sm"
+                    : "text-neutral-600 hover:text-neutral-950"
+                }`}
+              >
+                Queue
+                <span className="ml-1.5 text-[11px] font-medium text-neutral-500">
+                  {snapshot.queue ? queueItems.length : "—"}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="listeners-tab"
+                aria-selected={activeTab === "listeners"}
+                aria-controls="listeners-panel"
+                onClick={() => setActiveTab("listeners")}
+                className={`${tabBaseClasses} ${
+                  activeTab === "listeners"
+                    ? "bg-white text-neutral-950 shadow-sm"
+                    : "text-neutral-600 hover:text-neutral-950"
+                }`}
               >
                 Listeners
-              </h2>
-              <span
-                data-participant-count={participants.length}
-                className="text-xs font-medium text-neutral-500"
-              >
-                {snapshot.roomState
-                  ? `${participants.length} in room`
-                  : "—"}
-              </span>
+                <span className="ml-1.5 text-[11px] font-medium text-neutral-500">
+                  {snapshot.roomState ? participants.length : "—"}
+                </span>
+              </button>
             </div>
-            {participants.length === 0 ? (
-              <p className="mt-3 text-xs leading-5 text-neutral-500">
-                {snapshot.status === "connected"
-                  ? "Waiting for the server to confirm room membership…"
-                  : "Listener list appears after the sync server confirms room membership."}
-              </p>
-            ) : (
-              <ul className="mt-3 space-y-2">
-                {participants.map((participantId) => (
-                  <li
-                    key={participantId}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 px-3 py-2"
+
+            {activeTab === "queue" ? (
+              <div
+                role="tabpanel"
+                id="queue-panel"
+                aria-labelledby="queue-tab"
+                className="mt-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-sm font-semibold text-neutral-950">
+                    Queue
+                  </h2>
+                  <span
+                    data-queue-count={queueItems.length}
+                    className="text-xs font-medium text-neutral-500"
                   >
-                    <span className="min-w-0 break-all font-mono text-xs text-neutral-700">
-                      {participantId}
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      {participantId === snapshot.sessionId && (
-                        <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-700">
-                          You
+                    {snapshot.queue
+                      ? `${queueItems.length} ${queueItems.length === 1 ? "item" : "items"}`
+                      : "—"}
+                  </span>
+                </div>
+
+                {!authenticated && (
+                  <p className="mt-3 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs leading-5 text-neutral-600">
+                    <span className="font-medium text-neutral-900">
+                      Guest mode (read-only).
+                    </span>{" "}
+                    <Link
+                      href="/login"
+                      className="font-medium text-neutral-950 underline decoration-neutral-300 underline-offset-4 hover:decoration-neutral-950"
+                    >
+                      Sign in
+                    </Link>{" "}
+                    to add tracks and vote.
+                  </p>
+                )}
+
+                {isHost && (
+                  <div className="mt-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleQueueSkip}
+                      disabled={!connected}
+                      title={!connected ? connectionReason : undefined}
+                      className="h-9 w-full rounded-lg border-neutral-300 px-3 text-xs font-semibold"
+                    >
+                      Skip to next track
+                    </Button>
+                  </div>
+                )}
+
+                {authenticated && (
+                  <form
+                    onSubmit={handleQueueAdd}
+                    className="mt-3 space-y-2"
+                    noValidate
+                  >
+                    <label htmlFor="queue-youtube-url" className="sr-only">
+                      Add YouTube link or video ID to queue
+                    </label>
+                    <input
+                      id="queue-youtube-url"
+                      name="queue-youtube-url"
+                      type="text"
+                      value={queueInput}
+                      onChange={(event) => {
+                        setQueueInput(event.target.value);
+                        if (queueInputError) {
+                          setQueueInputError(null);
+                        }
+                      }}
+                      placeholder="YouTube link or video ID"
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={!connected}
+                      aria-invalid={queueInputError ? true : undefined}
+                      aria-describedby={
+                        queueInputError ? "queue-youtube-url-error" : undefined
+                      }
+                      className={INPUT_CLASSES}
+                    />
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      disabled={!connected}
+                      title={!connected ? connectionReason : undefined}
+                      className="h-9 w-full rounded-lg border-neutral-300 px-3 text-xs font-semibold"
+                    >
+                      Add to queue
+                    </Button>
+                    {queueInputError && (
+                      <p
+                        id="queue-youtube-url-error"
+                        role="alert"
+                        className="text-xs font-medium text-red-600"
+                      >
+                        {queueInputError}
+                      </p>
+                    )}
+                  </form>
+                )}
+
+                {queueItems.length > 0 ? (
+                  <ol className="mt-4 space-y-2" aria-label="Room queue">
+                    {queueItems.map((item) => (
+                      <li
+                        key={item.id}
+                        data-queue-item-id={item.id}
+                        data-video-id={item.videoId}
+                        className="rounded-xl border border-neutral-200 bg-white p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-neutral-500">
+                              #{item.position + 1} · {item.status}
+                            </p>
+                            <p className="mt-0.5 break-all font-mono text-sm font-semibold text-neutral-950">
+                              {item.videoId}
+                            </p>
+                            <p className="mt-1 truncate text-xs text-neutral-500">
+                              Added by{" "}
+                              <span className="font-mono text-neutral-700">
+                                {item.addedBy === snapshot.userId
+                                  ? "you"
+                                  : item.addedBy}
+                              </span>
+                            </p>
+                          </div>
+                          <span
+                            aria-label={`Vote count ${item.voteCount}`}
+                            className="shrink-0 rounded-full border border-neutral-200 px-2 py-0.5 text-xs font-semibold text-neutral-800"
+                          >
+                            {item.voteCount}
+                          </span>
+                        </div>
+                        {authenticated && (
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleQueueVote(item.id, "up")}
+                              disabled={!connected}
+                              aria-label={`Upvote ${item.videoId}`}
+                              className="inline-flex h-8 items-center rounded-lg border border-neutral-300 px-2.5 text-xs font-semibold text-neutral-800 transition-colors hover:border-neutral-950 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              ▲ Upvote
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQueueVote(item.id, "down")}
+                              disabled={!connected}
+                              aria-label={`Downvote ${item.videoId}`}
+                              className="inline-flex h-8 items-center rounded-lg border border-neutral-300 px-2.5 text-xs font-semibold text-neutral-800 transition-colors hover:border-neutral-950 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              ▼ Downvote
+                            </button>
+                            {isHost && (
+                              <button
+                                type="button"
+                                onClick={() => handleQueueRemove(item.id)}
+                                disabled={!connected}
+                                aria-label={`Remove ${item.videoId} from queue`}
+                                className="ml-auto inline-flex h-8 items-center rounded-lg border border-red-200 px-2.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                ) : snapshot.status === "connected" ? (
+                  <p className="mt-4 rounded-lg border border-dashed border-neutral-200 px-3 py-4 text-center text-xs leading-5 text-neutral-500">
+                    The queue is empty.
+                    {authenticated
+                      ? " Add the first track with a YouTube link above."
+                      : " Sign in to add the first track."}
+                  </p>
+                ) : (
+                  <p className="mt-4 rounded-lg border border-dashed border-neutral-200 px-3 py-4 text-center text-xs leading-5 text-neutral-500">
+                    {snapshot.status === "connecting" ||
+                    snapshot.status === "reconnecting"
+                      ? "Loading queue…"
+                      : "Queue unavailable while disconnected."}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div
+                role="tabpanel"
+                id="listeners-panel"
+                aria-labelledby="listeners-tab"
+                className="mt-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-sm font-semibold text-neutral-950">
+                    Listeners
+                  </h2>
+                  <span
+                    data-participant-count={participants.length}
+                    className="text-xs font-medium text-neutral-500"
+                  >
+                    {snapshot.roomState
+                      ? `${participants.length} in room`
+                      : "—"}
+                  </span>
+                </div>
+                {participants.length === 0 ? (
+                  <p className="mt-3 text-xs leading-5 text-neutral-500">
+                    {snapshot.status === "connected"
+                      ? "Waiting for the server to confirm room membership…"
+                      : "Listener list appears after the sync server confirms room membership."}
+                  </p>
+                ) : (
+                  <ul className="mt-3 space-y-2">
+                    {participants.map((participantId) => (
+                      <li
+                        key={participantId}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 px-3 py-2"
+                      >
+                        <span className="min-w-0 break-all font-mono text-xs text-neutral-700">
+                          {participantId}
                         </span>
-                      )}
-                      {participantId === snapshot.roomState?.hostId && (
-                        <span className="rounded-full bg-neutral-950 px-2 py-0.5 text-[11px] font-medium text-white">
-                          Host
+                        <span className="flex shrink-0 items-center gap-1">
+                          {participantId === snapshot.sessionId && (
+                            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-700">
+                              You
+                            </span>
+                          )}
+                          {participantId === snapshot.roomState?.hostId && (
+                            <span className="rounded-full bg-neutral-950 px-2 py-0.5 text-[11px] font-medium text-white">
+                              Host
+                            </span>
+                          )}
                         </span>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </section>
         </aside>
