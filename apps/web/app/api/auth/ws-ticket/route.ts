@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 import { readSessionCookie } from "@/lib/cookies";
 import { isSupabaseConfigured } from "@/lib/supabase/rest";
+import { mapGoStatusToBff, postWsTicket } from "@/lib/ws-ticket";
 
 /**
  * Mints a short-lived (30s), single-use opaque WebSocket ticket by proxying
@@ -10,7 +11,7 @@ import { isSupabaseConfigured } from "@/lib/supabase/rest";
  * The user's access token is forwarded as a Bearer header server-side; it is
  * never placed in a WebSocket URL or query string.
  */
-export async function POST(): Promise<NextResponse> {
+export async function POST(request: Request): Promise<NextResponse> {
   const cookieStore = await cookies();
   const session = readSessionCookie((name) =>
     cookieStore.get(name)?.value,
@@ -42,19 +43,16 @@ export async function POST(): Promise<NextResponse> {
   ticketUrl.hash = "";
 
   try {
-    const response = await fetch(ticketUrl.toString(), {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${session.accessToken}`,
-        "Content-Type": "application/json",
-      },
-      cache: "no-store",
-    });
+    const response = await postWsTicket(
+      ticketUrl.toString(),
+      session.accessToken,
+      request.headers.get("origin") ?? new URL(request.url).origin,
+    );
 
     if (!response.ok) {
       return NextResponse.json(
         { error: "ws_ticket_failed" },
-        { status: response.status >= 500 ? 502 : 401 },
+        { status: mapGoStatusToBff(response.status) },
       );
     }
 

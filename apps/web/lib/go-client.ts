@@ -16,10 +16,14 @@ export function forwardToGo(path: string, init: RequestInit): Promise<Response> 
     throw error;
   }
 
+  const queryIndex = path.indexOf("?");
+  const pathname = queryIndex === -1 ? path : path.slice(0, queryIndex);
+  const search = queryIndex === -1 ? "" : path.slice(queryIndex);
+
   const base = new URL(syncUrl);
   base.protocol = base.protocol === "wss:" ? "https:" : "http:";
-  base.pathname = path;
-  base.search = "";
+  base.pathname = pathname;
+  base.search = search;
   base.hash = "";
 
   return fetch(base.toString(), { ...init, cache: "no-store" });
