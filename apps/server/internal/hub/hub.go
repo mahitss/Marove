@@ -36,6 +36,12 @@ const (
 	// MaxQueueItems caps the number of items in a room's queue to prevent
 	// memory exhaustion.
 	MaxQueueItems = 50
+	// DefaultRoomEvictGrace is how long an empty room is retained after its
+	// last member disconnects before the in-memory playback and queue state
+	// is evicted. This allows a client that reconnects (e.g. after a browser
+	// refresh) to rehydrate the existing room state instead of starting from
+	// an empty room.
+	DefaultRoomEvictGrace = 30 * time.Second
 	// authExchangeTimeout is how long a client has to complete auth:exchange
 	// before the connection is treated as a guest.
 	authExchangeTimeout = 30 * time.Second
@@ -61,6 +67,9 @@ type Options struct {
 	// RateLimiter is optional; when nil, no per-client message rate limiting
 	// is applied (only the read limit protects the server).
 	RateLimiter *security.RateLimiter
+	// RoomEvictGrace is how long an empty room is retained after its last
+	// member disconnects before eviction. Zero uses DefaultRoomEvictGrace.
+	RoomEvictGrace time.Duration
 }
 
 // Option modifies Hub construction options.
@@ -131,6 +140,16 @@ func WithRateLimiter(limiter *security.RateLimiter) Option {
 	}
 }
 
+// WithRoomEvictGrace sets how long an empty room is retained after its last
+// member disconnects before the playback and queue state is evicted.
+func WithRoomEvictGrace(d time.Duration) Option {
+	return func(o *Options) {
+		if d > 0 {
+			o.RoomEvictGrace = d
+		}
+	}
+}
+
 // Hub owns all rooms and active connections. All mutable room and membership
 // state is guarded by mu. Client outbound channels are bounded and never closed
 // by the Hub; cancellation stops writes and triggers disconnect cleanup.
@@ -146,6 +165,7 @@ type Hub struct {
 	newID        func() (string, error)
 	ticketStore  *auth.TicketStore
 	rateLimiter  *security.RateLimiter
+	roomEvictGrace time.Duration
 }
 
 type room struct {
@@ -156,6 +176,11 @@ type room struct {
 	playback      PlaybackState
 	queue         []*queueItem
 	queueRevision uint64
+	// emptySince is non-zero when the room has no members and is awaiting
+	// eviction after the grace period. Zero (the zero value of time.Time)
+	// means the room has at least one member.
+	emptySince   time.Time
+	evictTimer   *time.Timer
 }
 
 type client struct {
@@ -198,6 +223,9 @@ func New(options ...Option) *Hub {
 	if opts.WriteTimeout <= 0 {
 		opts.WriteTimeout = DefaultWriteTimeout
 	}
+	if opts.RoomEvictGrace <= 0 {
+		opts.RoomEvictGrace = DefaultRoomEvictGrace
+	}
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
@@ -205,15 +233,16 @@ func New(options ...Option) *Hub {
 		opts.IDGenerator = generateClientID
 	}
 	return &Hub{
-		rooms:        make(map[string]*room),
-		clients:      make(map[string]*client),
-		readLimit:    opts.ReadLimit,
-		sendBuffer:   opts.SendBuffer,
-		writeTimeout: opts.WriteTimeout,
-		now:          opts.Clock,
-		newID:        opts.IDGenerator,
-		ticketStore:  opts.TicketStore,
-		rateLimiter:  opts.RateLimiter,
+		rooms:            make(map[string]*room),
+		clients:          make(map[string]*client),
+		readLimit:        opts.ReadLimit,
+		sendBuffer:       opts.SendBuffer,
+		writeTimeout:     opts.WriteTimeout,
+		now:              opts.Clock,
+		newID:            opts.IDGenerator,
+		ticketStore:      opts.TicketStore,
+		rateLimiter:      opts.RateLimiter,
+		roomEvictGrace:   opts.RoomEvictGrace,
 	}
 }
 
@@ -501,6 +530,17 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 			},
 		}
 		h.rooms[roomID] = activeRoom
+	} else if !activeRoom.emptySince.IsZero() {
+		// A client is joining a room that was empty and retained within the
+		// eviction grace period (e.g. after a browser refresh). Cancel the
+		// pending eviction so the existing playback and queue state survive.
+		activeRoom.emptySince = time.Time{}
+		if activeRoom.evictTimer != nil {
+			activeRoom.evictTimer.Stop()
+			activeRoom.evictTimer = nil
+		}
+		// The prior host disconnected; the new joiner becomes the host.
+		activeRoom.hostID = c.id
 	}
 	activeRoom.members = append(activeRoom.members, c)
 	activeRoom.revision++
@@ -865,9 +905,11 @@ func (h *Hub) handleQueueSkip(c *client, msg inMessage) {
 }
 
 // detachFromRoomLocked removes c from its current room. The caller must hold
-// h.mu. If the room becomes empty it is deleted; otherwise the revision is
-// incremented, a departed host is replaced by the earliest remaining member,
-// and the new room snapshot is broadcast to remaining members.
+// h.mu. If the room becomes empty it is retained for an eviction grace period
+// (instead of being deleted immediately) so a reconnecting client can rehydrate
+// the existing playback and queue state. Otherwise the revision is incremented,
+// a departed host is replaced by the earliest remaining member, and the new
+// room snapshot is broadcast to remaining members.
 func (h *Hub) detachFromRoomLocked(c *client, notifyClient bool) {
 	oldRoomID := c.roomID
 	if oldRoomID == "" {
@@ -889,7 +931,13 @@ func (h *Hub) detachFromRoomLocked(c *client, notifyClient bool) {
 		}
 	}
 	if len(room.members) == 0 {
-		delete(h.rooms, oldRoomID)
+		// Retain the room for the eviction grace period so a reconnecting
+		// client (e.g. after a browser refresh) can rehydrate the existing
+		// playback and queue state instead of starting from an empty room.
+		room.emptySince = h.now()
+		room.evictTimer = time.AfterFunc(h.roomEvictGrace, func() {
+			h.evictExpiredRoom(room.id)
+		})
 		return
 	}
 
@@ -904,6 +952,32 @@ func (h *Hub) detachFromRoomLocked(c *client, notifyClient bool) {
 	if len(room.queue) > 0 {
 		h.broadcastQueueStateLocked(room, h.nowMs())
 	}
+}
+
+// evictExpiredRoom deletes an empty room once its eviction grace period has
+// elapsed. It is invoked by the eviction timer and acquires h.mu itself. If a
+// member rejoined before the timer fired, the room is retained.
+func (h *Hub) evictExpiredRoom(roomID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	room := h.rooms[roomID]
+	if room == nil {
+		return
+	}
+	if room.emptySince.IsZero() {
+		// A member rejoined; eviction was canceled.
+		room.evictTimer = nil
+		return
+	}
+	if remaining := h.roomEvictGrace - h.now().Sub(room.emptySince); remaining > 0 {
+		// Grace period hasn't elapsed yet (clock skew or early fire).
+		room.evictTimer = time.AfterFunc(remaining, func() {
+			h.evictExpiredRoom(roomID)
+		})
+		return
+	}
+	delete(h.rooms, roomID)
+	room.evictTimer = nil
 }
 
 func (h *Hub) removeClient(c *client) {
