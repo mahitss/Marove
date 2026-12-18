@@ -37,24 +37,30 @@ CREATE INDEX admin_audit_logs_action_created_idx
 
 -- Trigger function that rejects any UPDATE/DELETE/TRUNCATE on audit logs.
 CREATE OR REPLACE FUNCTION private.reject_audit_mutation()
-RETURNS event_trigger
+RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 BEGIN
-    RAISE EXCEPTION 'admin_audit_logs is append-only: mutation is not permitted';
+    RAISE EXCEPTION 'admin_audit_logs is append-only: mutation is not permitted'
+        USING ERRCODE = 'insufficient_privilege';
 END;
 $$;
 
--- Row-level triggers to block UPDATE/DELETE.
-CREATE CONSTRAINT TRIGGER admin_audit_logs_no_update
-    AFTER UPDATE ON public.admin_audit_logs
+-- Row-level triggers to block UPDATE/DELETE before any row is mutated.
+CREATE TRIGGER admin_audit_logs_no_update
+    BEFORE UPDATE ON public.admin_audit_logs
     FOR EACH ROW EXECUTE FUNCTION private.reject_audit_mutation();
 
-CREATE CONSTRAINT TRIGGER admin_audit_logs_no_delete
-    AFTER DELETE ON public.admin_audit_logs
+CREATE TRIGGER admin_audit_logs_no_delete
+    BEFORE DELETE ON public.admin_audit_logs
     FOR EACH ROW EXECUTE FUNCTION private.reject_audit_mutation();
+
+-- Statement-level trigger to block TRUNCATE.
+CREATE TRIGGER admin_audit_logs_no_truncate
+    BEFORE TRUNCATE ON public.admin_audit_logs
+    FOR EACH STATEMENT EXECUTE FUNCTION private.reject_audit_mutation();
 
 -- Revoke defaults from Supabase-exposed roles on every business table.
 REVOKE ALL ON public.profiles FROM PUBLIC, anon, authenticated;
@@ -64,6 +70,14 @@ REVOKE ALL ON public.room_queue_items FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.room_queue_votes FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.moderation_bans FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.admin_audit_logs FROM PUBLIC, anon, authenticated;
+
+-- ADR-003 §7.2 authenticated PostgREST surface: read-only where a policy
+-- allows it, plus UPDATE of the owning user's display_name column only.
+-- anon keeps no table privileges; moderation_bans and admin_audit_logs keep
+-- no authenticated privileges.
+GRANT SELECT ON public.profiles, public.rooms, public.room_dj_grants,
+    public.room_queue_items, public.room_queue_votes TO authenticated;
+GRANT UPDATE (display_name) ON public.profiles TO authenticated;
 
 -- RLS enabled on exposed tables; default deny when no policy applies.
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
@@ -82,13 +96,7 @@ CREATE POLICY profiles_select_own ON public.profiles
 CREATE POLICY profiles_update_own_display_name ON public.profiles
     FOR UPDATE TO authenticated
     USING (id = auth.uid())
-    WITH CHECK (
-        id = auth.uid()
-        AND (NEW.platform_role = OLD.platform_role)
-        AND (NEW.status = OLD.status)
-        AND (NEW.created_at = OLD.created_at)
-        AND (NEW.updated_at = OLD.updated_at + interval '0 seconds' OR TRUE)
-    );
+    WITH CHECK (id = auth.uid());
 
 -- Rooms: active public rooms are readable by authenticated users.
 CREATE POLICY rooms_select_public_active ON public.rooms

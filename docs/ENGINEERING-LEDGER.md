@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-18 (M003.1 + M003.1a + M003.1b + M003.1c + M003.2b)
+- **Last updated:** 2026-12-18 (M003.1 + M003.1a + M003.1b + M003.1c + M003.2b + M003.2c)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (`6039f29…`, initial R-022 mapping), M003.1b (`e074c35…`, strict R-022 fail-closed remediation, merged/pushed), and M003.1c (`e452e4d…`, CI route-type generation fix) commit SHAs are recorded in their completion reports. M003.2b (`fix/m003-2b-migrator-version-check`) is recorded in the M003.2b completion report.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (`6039f29…`, initial R-022 mapping), M003.1b (`e074c35…`, strict R-022 fail-closed remediation, merged/pushed), and M003.1c (`e452e4d…`, CI route-type generation fix) commit SHAs are recorded in their completion reports. M003.2b (`898c8d9…`, `schema_migrations` version constraint fix) and M003.2c (pending migration 002 RLS/audit trigger remediation + completed live migrations) are recorded in their completion reports.
 
 ## 1. Current Repository State
 
@@ -14,11 +14,11 @@
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
 | Approved baseline on `main` | M003.1 + M003.1a + M003.1c + M003.1b — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`), initial R-022 mapping fix M003.1a `6039f29`, CI typegen fix M003.1c `e452e4d`, and strict fail-closed R-022 fix M003.1b `e074c35`; merged and pushed to `origin/main` |
 | Local `main` | `e074c35667da6caba9cb852f118d25271df6f01c` — matches `origin/main`; M003.1, M003.1a, M003.1c, and M003.1b merged and pushed |
-| Active working branch | `fix/m003-2b-migrator-version-check` (created from `main` at `e074c35`; M003.2b `schema_migrations` version constraint fix; not merged, not pushed) |
+| Active working branch | `fix/m003-2b-migrator-version-check` (created from `main` at `e074c35`; contains M003.2b constraint fix `898c8d9` + M003.2c migration 002 remediation; not merged, not pushed) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
 | Remote `main` | `e074c35` — M003.1, M003.1a, M003.1c, and M003.1b merged (pushed) |
-| Current milestone | M003.2b — `schema_migrations_version_check` fix & live migration execution; **BLOCKED** on `20261217000200` SQLSTATE 42P17 (migration 001 applied; 002 pending) |
-| Next gated implementation milestone | Review/merge M003.2b + remediate `20261217000200` audit/RLS migration, then complete remaining M003.2 live Supabase/Render/Vercel deployment and two-browser smoke test |
+| Current milestone | M003.2c — migration 002 RLS/audit immutability remediation & live migrations; **COMPLETE locally/live** (2/2 applied, checksums verified; awaiting review/merge) |
+| Next gated implementation milestone | Review/merge M003.2b+M003.2c, then remaining M003.2 live Supabase profile seeding, Render/Vercel deployment, origin loop, and two-browser smoke test |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -390,10 +390,10 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M003.2b — `schema_migrations` Version Check Fix & Live Migration Execution
 
-- **Status:** **BLOCKED** — migrator constraint fix implemented and locally verified on branch `fix/m003-2b-migrator-version-check`; first live migration applied, second migration failed and rolled back; branch not merged, not pushed.
+- **Status:** **PARTIAL / APPROVED FIX** — constraint fix accepted in review; live migration 001 applied; migration 002 rolled back on SQLSTATE 42P17 and its remediation/live completion is recorded in M003.2c below; branch not merged, not pushed.
 - **Type:** Go migrator ledger constraint fix + unit regression test + live Supabase migration operations + ledger documentation.
 - **Branch:** `fix/m003-2b-migrator-version-check`, created from `main` at `e074c35667da6caba9cb852f118d25271df6f01c`.
-- **Commit SHA:** recorded in the M003.2b completion report (branch commit; not merged, not pushed).
+- **Commit SHA:** `898c8d933314061cdec2fdcf76fe25481f4d6ae2` (branch commit; not merged, not pushed).
 - **Root cause fixed:** `private.schema_migrations.version` enforced `^[0-9]{14}_[a-z0-9_]+$`, while `applyOne` stores the 14-digit timestamp prefix in `version` and descriptive slug in `name`.
 - **Scope executed:**
   - `apps/server/cmd/migrate/main.go`: changed migrator-owned ledger CHECK to `version ~ '^[0-9]{14}$'`.
@@ -407,8 +407,36 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - `migrate.exe up` (1st run) → applied `20261217000100_initial_schema` (`version=20261217000100`, `name=initial_schema`), then exited `1` on `20261217000200`: `apply 20261217000200: execute migration SQL: ERROR: function private.reject_audit_mutation must return type trigger (SQLSTATE 42P17)`. Migration 002 transaction rolled back (`admin_audit_logs` absent).
   - `migrate.exe up` (2nd run) and `migrate.exe verify` → not run because the migration failed.
   - Post-failure state: ledger constraint verified as `CHECK ((version ~ '^[0-9]{14}$'::text))`; 1 applied row (`20261217000100` / `initial_schema`), `public.profiles` present, `public.admin_audit_logs` absent; `migrate.exe status` → exit `0`, 1 applied + 1 pending (`20261217000200_rls_and_audit_immutability`).
-- **Blocker / next gate:** `db/migrations/20261217000200_rls_and_audit_immutability.sql` is not executable as written. `private.reject_audit_mutation()` is declared `RETURNS event_trigger` but attached to row triggers requiring `RETURNS trigger` (SQLSTATE 42P17); the triggers are `AFTER UPDATE`/`AFTER DELETE` constraint triggers rather than ADR-003 §8.3 `BEFORE UPDATE OR DELETE` row trigger + `BEFORE TRUNCATE` statement trigger; and `profiles_update_own_display_name` references `NEW`/`OLD` in RLS `WITH CHECK` and includes `OR TRUE`, requiring reconciliation with ADR-003 §7.2. M003.2b made zero changes to migration 002 pending reviewed remediation.
+- **Blocker / next gate:** `db/migrations/20261217000200_rls_and_audit_immutability.sql` is not executable as written. `private.reject_audit_mutation()` is declared `RETURNS event_trigger` but attached to row triggers requiring `RETURNS trigger` (SQLSTATE 42P17); the triggers are `AFTER UPDATE`/`AFTER DELETE` constraint triggers rather than ADR-003 §8.3 `BEFORE UPDATE OR DELETE` row trigger + `BEFORE TRUNCATE` statement trigger; and `profiles_update_own_display_name` references `NEW`/`OLD` in RLS `WITH CHECK` and includes `OR TRUE`, requiring reconciliation with ADR-003 §7.2. M003.2b made zero changes to migration 002 pending reviewed remediation. **Resolution:** remediated and applied in M003.2c below.
 - **Not changed:** zero changes to `apps/web/` or `apps/server/internal/`; no secrets or `.env.migrate` committed; `main` was not modified, merged, or pushed.
+
+### M003.2c — Migration 002 RLS & Audit Immutability Remediation + Live Migration Completion
+
+- **Status:** **COMPLETE** — pending migration 002 fixed inside its own file, both live migrations applied and verified on Supabase Free, security behaviors tested; committed on `fix/m003-2b-migrator-version-check`, awaiting review (not merged, not pushed).
+- **Type:** Pending migration SQL remediation (audit trigger + RLS policy + privilege reconciliation) + live Supabase migration execution + ledger documentation.
+- **Branch:** `fix/m003-2b-migrator-version-check` (continued from M003.2b commit `898c8d933314061cdec2fdcf76fe25481f4d6ae2`; branch created from `main` at `e074c35`).
+- **Commit SHA:** recorded in the M003.2c completion report (branch commit; not merged, not pushed).
+- **Scope executed — `db/migrations/20261217000200_rls_and_audit_immutability.sql` only (plus ledger):**
+  - `private.reject_audit_mutation()`: changed `RETURNS event_trigger` → `RETURNS trigger`; raises SQLSTATE `insufficient_privilege` (`42501`) with append-only message.
+  - `public.admin_audit_logs` triggers: replaced `AFTER UPDATE` / `AFTER DELETE` constraint triggers with `BEFORE UPDATE` (row), `BEFORE DELETE` (row), and `BEFORE TRUNCATE` (statement) triggers executing `private.reject_audit_mutation()` per ADR-003 §8.3.
+  - `profiles_update_own_display_name`: removed `NEW`/`OLD` references and `OR TRUE`; policy is now `USING (id = auth.uid()) WITH CHECK (id = auth.uid())`.
+  - Privilege reconciliation per ADR-003 §7.2 after the `REVOKE ALL` block: granted `SELECT` to `authenticated` on `profiles`, `rooms`, `room_dj_grants`, `room_queue_items`, `room_queue_votes` (RLS still scopes rows), and `UPDATE (display_name)` only on `profiles`; `anon` keeps no privileges; `moderation_bans` and `admin_audit_logs` keep no `authenticated` privileges. This preserves the BFF's `authenticated` PostgREST own-profile SELECT while making `platform_role`/`status`/`is_banned`/timestamp writes impossible at the privilege layer.
+  - `docs/ENGINEERING-LEDGER.md`: recorded M003.2b review/resolution and M003.2c fixes, live migration evidence, and security verification.
+- **Live migration evidence (redacted, direct IPv6 port 5432; `.env.migrate` confirmed git-ignored before reading):**
+  - `migrate.exe status` before: `20261217000100 [applied]`, `20261217000200 [pending]`, pending count 1 → exit `0`.
+  - `migrate.exe up` (1st run): `applied migration version=20261217000200 name=rls_and_audit_immutability ms=927`, `migrations applied count=1` → exit `0`.
+  - `migrate.exe up` (2nd run): `no pending migrations count=2` → exit `0`.
+  - `migrate.exe verify`: `migration checksums verified count=2` → exit `0`.
+  - `migrate.exe status` after: both `20261217000100` and `20261217000200` `[applied]`, `all migrations applied count=2` → exit `0`.
+  - DB ledger check: 2 applied rows (`20261217000100`/`initial_schema`, `20261217000200`/`rls_and_audit_immutability`); `public.profiles` and `public.admin_audit_logs` exist.
+- **Security verification (all test mutations executed inside an outer transaction that was rolled back; ephemeral test rows remaining = 0):**
+  - Trigger catalog confirmed `admin_audit_logs_no_update` (`BEFORE UPDATE FOR EACH ROW`), `admin_audit_logs_no_delete` (`BEFORE DELETE FOR EACH ROW`), `admin_audit_logs_no_truncate` (`BEFORE TRUNCATE FOR EACH STATEMENT`), function return type `trigger`.
+  - `UPDATE`, `DELETE`, and `TRUNCATE` on `public.admin_audit_logs` each rejected with SQLSTATE `42501` and message `admin_audit_logs is append-only: mutation is not permitted`.
+  - As `authenticated`: `UPDATE public.profiles SET platform_role = 'platform_admin'` rejected SQLSTATE `42501`; `UPDATE public.profiles SET status = 'suspended'` rejected SQLSTATE `42501`; `UPDATE public.profiles SET display_name = 'M0032c Updated'` on own row allowed (`rows=1`).
+  - Privilege checks: `authenticated` has `SELECT` on `public.profiles`, no table `UPDATE`/`INSERT`/`DELETE`; column privileges: `display_name` UPDATE `true`, `platform_role`/`status`/`is_banned`/`created_at`/`updated_at` UPDATE `false`; `anon` profiles SELECT `false`; `authenticated` on `admin_audit_logs` (SELECT/INSERT/UPDATE/DELETE/TRUNCATE) all `false`; `authenticated` on `moderation_bans` SELECT `false`.
+  - Profile policies catalog: `profiles_select_own` + `profiles_update_own_display_name` only, with `id = auth.uid()` expressions and no `NEW`/`OLD`/`OR TRUE`.
+- **Not changed in M003.2c:** `20261217000100_initial_schema.sql` untouched (applied checksum locked); zero changes to `apps/web/` or `apps/server/` in this mission; no secrets or `.env.migrate` committed; `main` untouched (remains `e074c35`); no merge/push.
+- **Next gate:** review and merge/push `fix/m003-2b-migrator-version-check`, rotate the Supabase DB password exposed in chat and update `.env.migrate`, seed smoke-test profiles, then complete M003.2 Render/Vercel deployment + `ALLOWED_ORIGINS` loop + two-browser smoke test (including authenticated `/admin` and R-022 live check).
 
 ## 5. Open Risks and Follow-Ups
 
