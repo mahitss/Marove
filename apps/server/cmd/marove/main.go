@@ -63,7 +63,17 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return fmt.Errorf("invalid origin policy: %w", err)
 	}
 
-	h := hub.New()
+	// Rate limiter for per-client WebSocket message limits. Defaults are
+	// conservative for Render Free (512 MB): 10 tokens/sec, burst 20 per key.
+	rateLimiter := security.NewRateLimiter(
+		security.WithRate(10),
+		security.WithBurst(20),
+		security.WithSweepInterval(time.Minute),
+	)
+
+	var ticketStore *auth.TicketStore
+	var ticketIssuer *auth.TicketIssuer
+	var adminHandler *admin.Handler
 
 	// Optional database wiring. When DATABASE_URL is absent (ephemeral/local
 	// demo mode), auth/admin endpoints return 503 and the server runs without
@@ -81,8 +91,6 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return errors.New("DATABASE_URL is required in production")
 	}
 
-	var ticketIssuer *auth.TicketIssuer
-	var adminHandler *admin.Handler
 	if pool != nil {
 		str := store.NewStore(pool)
 		jwksURL := os.Getenv("SUPABASE_JWKS_URL")
@@ -92,15 +100,20 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("auth verifier: %w", err)
 		}
-		tickets := auth.NewTicketStore()
-		ticketIssuer = auth.NewTicketIssuer(verifier, tickets, logger)
+		ticketStore = auth.NewTicketStore()
+		ticketIssuer = auth.NewTicketIssuer(verifier, ticketStore, logger)
 
 		authorizer := admin.NewJWTAuthorizer(verifier, str, logger)
 		adminHandler = admin.NewHandler(authorizer, str, logger)
 
 		// Background ticket sweep.
-		go sweepTickets(ctx, tickets)
+		go sweepTickets(ctx, ticketStore)
 	}
+
+	h := hub.New(
+		hub.WithTicketStore(ticketStore),
+		hub.WithRateLimiter(rateLimiter),
+	)
 
 	handler, err := server.New(policy, h, logger, ticketIssuer, adminHandler)
 	if err != nil {

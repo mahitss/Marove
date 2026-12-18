@@ -1,6 +1,6 @@
 // Package hub implements MAROVE's authoritative in-memory room hub and
-// WebSocket protocol. State is intentionally ephemeral for M001.3; persistence
-// and authenticated identity/RBAC arrive in later milestones.
+// WebSocket protocol. State is intentionally ephemeral; persistence and
+// authenticated identity/RBAC arrive in later milestones.
 package hub
 
 import (
@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/mahitss/Marove/apps/server/internal/auth"
+	"github.com/mahitss/Marove/apps/server/internal/security"
 )
 
 const (
@@ -30,6 +33,12 @@ const (
 	// PlaybackLeadTime schedules playback:sync slightly in the future so
 	// clients can align local players to the same server timestamp.
 	PlaybackLeadTime = 250 * time.Millisecond
+	// MaxQueueItems caps the number of items in a room's queue to prevent
+	// memory exhaustion.
+	MaxQueueItems = 50
+	// authExchangeTimeout is how long a client has to complete auth:exchange
+	// before the connection is treated as a guest.
+	authExchangeTimeout = 30 * time.Second
 )
 
 var roomIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
@@ -46,6 +55,12 @@ type Options struct {
 	WriteTimeout time.Duration
 	Clock        func() time.Time
 	IDGenerator  func() (string, error)
+	// TicketStore is optional; when nil, all connections run as unauthenticated
+	// guests. When set, auth:exchange tickets are consumed here.
+	TicketStore *auth.TicketStore
+	// RateLimiter is optional; when nil, no per-client message rate limiting
+	// is applied (only the read limit protects the server).
+	RateLimiter *security.RateLimiter
 }
 
 // Option modifies Hub construction options.
@@ -98,6 +113,24 @@ func WithIDGenerator(generator func() (string, error)) Option {
 	}
 }
 
+// WithTicketStore sets the ticket store for auth:exchange consumption.
+func WithTicketStore(store *auth.TicketStore) Option {
+	return func(o *Options) {
+		if store != nil {
+			o.TicketStore = store
+		}
+	}
+}
+
+// WithRateLimiter sets the rate limiter for per-client message limits.
+func WithRateLimiter(limiter *security.RateLimiter) Option {
+	return func(o *Options) {
+		if limiter != nil {
+			o.RateLimiter = limiter
+		}
+	}
+}
+
 // Hub owns all rooms and active connections. All mutable room and membership
 // state is guarded by mu. Client outbound channels are bounded and never closed
 // by the Hub; cancellation stops writes and triggers disconnect cleanup.
@@ -111,25 +144,34 @@ type Hub struct {
 	writeTimeout time.Duration
 	now          func() time.Time
 	newID        func() (string, error)
+	ticketStore  *auth.TicketStore
+	rateLimiter  *security.RateLimiter
 }
 
 type room struct {
-	id       string
-	revision uint64
-	hostID   string
-	members  []*client
-	playback PlaybackState
+	id            string
+	revision      uint64
+	hostID        string
+	members       []*client
+	playback      PlaybackState
+	queue         []*queueItem
+	queueRevision uint64
 }
 
 type client struct {
-	id     string
-	conn   *websocket.Conn
-	send   chan []byte
-	ctx    context.Context
-	cancel context.CancelFunc
+	id            string
+	userID        string // verified user ID (empty for guest)
+	displayName   string
+	platformRole  string
+	authenticated bool
+	conn          *websocket.Conn
+	send          chan []byte
+	ctx           context.Context
+	cancel        context.CancelFunc
 
-	// roomID is guarded by Hub.mu.
+	// roomID and votes are guarded by Hub.mu.
 	roomID string
+	votes  map[string]string // itemID -> direction (up/down)
 }
 
 // New creates an in-memory Hub with bounded per-client queues and a strict
@@ -170,6 +212,8 @@ func New(options ...Option) *Hub {
 		writeTimeout: opts.WriteTimeout,
 		now:          opts.Clock,
 		newID:        opts.IDGenerator,
+		ticketStore:  opts.TicketStore,
+		rateLimiter:  opts.RateLimiter,
 	}
 }
 
@@ -254,9 +298,10 @@ func (h *Hub) register(conn *websocket.Conn) (*client, error) {
 	}
 
 	ready, err := json.Marshal(SessionReadyMessage{
-		Type:     TypeSessionReady,
-		ClientID: id,
-		ServerTs: h.nowMs(),
+		Type:          TypeSessionReady,
+		ClientID:      id,
+		ServerTs:      h.nowMs(),
+		Authenticated: false,
 	})
 	if err != nil {
 		cancel()
@@ -264,11 +309,13 @@ func (h *Hub) register(conn *websocket.Conn) (*client, error) {
 	}
 
 	c := &client{
-		id:     id,
-		conn:   conn,
-		send:   make(chan []byte, h.sendBuffer),
-		ctx:    ctx,
-		cancel: cancel,
+		id:            id,
+		authenticated: false,
+		conn:          conn,
+		send:          make(chan []byte, h.sendBuffer),
+		ctx:           ctx,
+		cancel:        cancel,
+		votes:         make(map[string]string),
 	}
 	// Capacity is at least 1, so the first message always enqueues.
 	c.send <- ready
@@ -315,7 +362,19 @@ func (h *Hub) handleMessage(c *client, receivedAt int64, payload []byte) {
 		return
 	}
 
+	// Rate limit per-client message processing (skip auth:exchange which is
+	// handled separately before any room traffic).
+	if h.rateLimiter != nil && msg.Type != TypeAuthExchange {
+		key := fmt.Sprintf("msg:%s:%s", msg.Type, c.id)
+		if !h.rateLimiter.Allow(key) {
+			h.sendErrorMessage(c, "rate_limited", "too many requests; slow down")
+			return
+		}
+	}
+
 	switch msg.Type {
+	case TypeAuthExchange:
+		h.handleAuthExchange(c, msg.Ticket)
 	case TypeTimePing:
 		h.sendToClient(c, TimePongMessage{
 			Type:         TypeTimePong,
@@ -329,9 +388,73 @@ func (h *Hub) handleMessage(c *client, receivedAt int64, payload []byte) {
 		h.handleRoomLeave(c, msg.RoomID)
 	case TypePlaybackControl:
 		h.handlePlaybackControl(c, msg)
+	case TypeQueueAdd:
+		h.handleQueueAdd(c, msg)
+	case TypeQueueVote:
+		h.handleQueueVote(c, msg)
+	case TypeQueueRemove:
+		h.handleQueueRemove(c, msg)
+	case TypeQueueSkip:
+		h.handleQueueSkip(c, msg)
 	default:
 		h.sendErrorMessage(c, "unknown_type", "unsupported message type")
 	}
+}
+
+// handleAuthExchange consumes a single-use ticket and binds the verified
+// identity to the client session. Invalid, expired, or replayed tickets result
+// in error:unauthorized; the client remains a guest (downgrade, never silent
+// escalation).
+func (h *Hub) handleAuthExchange(c *client, ticket string) {
+	if h.ticketStore == nil {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorUnauthorized,
+			Code:    "unauthorized",
+			Message: "server is not configured for authentication",
+		})
+		return
+	}
+
+	userID, _, _, err := h.ticketStore.Consume(ticket)
+	if err != nil {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorUnauthorized,
+			Code:    "unauthorized",
+			Message: "invalid, expired, or replayed ticket",
+		})
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c.userID = userID
+	c.displayName = "" // resolved from profile in a later milestone
+	c.platformRole = "user"
+	c.authenticated = true
+
+	// Re-emit session:ready with authenticated identity.
+	ready, _ := json.Marshal(SessionReadyMessage{
+		Type:          TypeSessionReady,
+		ClientID:      c.id,
+		ServerTs:      h.nowMs(),
+		UserID:        c.userID,
+		DisplayName:   c.displayName,
+		PlatformRole:  c.platformRole,
+		Authenticated: true,
+	})
+	_ = c.enqueue(ready)
+}
+
+// isAuthorizedForPlayback reports whether the client may control playback in
+// the given room: host or DJ delegate when dj_mode=delegated. M002.3 uses
+// host-only authority; DJ grants arrive with persistence.
+func (h *Hub) isAuthorizedForPlayback(room *room, c *client) bool {
+	return room.hostID == c.id
+}
+
+// isAuthorizedForQueueWrite reports whether the client may modify the queue.
+func (h *Hub) isAuthorizedForQueueWrite(room *room, c *client) bool {
+	return room.hostID == c.id
 }
 
 func (h *Hub) handleRoomJoin(c *client, roomID string) {
@@ -352,6 +475,7 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 		// without changing membership or revision.
 		if existing := h.rooms[roomID]; existing != nil {
 			h.sendRoomStateToLocked(existing, c, h.nowMs())
+			h.sendQueueStateToLocked(existing, c, h.nowMs())
 		}
 		return
 	}
@@ -378,6 +502,11 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 	activeRoom.revision++
 	c.roomID = roomID
 	h.broadcastRoomStateLocked(activeRoom, h.nowMs())
+	// Only broadcast queue state when the queue is non-empty so new joiners
+	// catch up on existing items; empty queues produce no extra traffic.
+	if len(activeRoom.queue) > 0 {
+		h.broadcastQueueStateLocked(activeRoom, h.nowMs())
+	}
 }
 
 func (h *Hub) handleRoomLeave(c *client, roomID string) {
@@ -408,11 +537,22 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 		return
 	}
 
+	// Unauthenticated clients (guests) cannot control playback, even if they
+	// happen to be the first joiner / temporary host.
+	if !c.authenticated {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorForbidden,
+			Code:    "forbidden",
+			Message: "authentication required to control playback",
+		})
+		return
+	}
+
 	// Authoritative host check: identity comes from the connection-bound ID,
 	// never from a client-supplied role, host flag, or senderId field.
 	// Authorization precedes payload validation so non-hosts always receive
 	// error:forbidden.
-	if room.hostID != c.id {
+	if !h.isAuthorizedForPlayback(room, c) {
 		h.sendToClient(c, ErrorMessage{
 			Type:    TypeErrorForbidden,
 			Code:    "forbidden",
@@ -462,6 +602,264 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 	})
 }
 
+func (h *Hub) handleQueueAdd(c *client, msg inMessage) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if c.roomID == "" {
+		h.sendErrorMessage(c, "not_in_room", "client must join a room before modifying the queue")
+		return
+	}
+	room := h.rooms[c.roomID]
+	if room == nil {
+		h.sendErrorMessage(c, "not_in_room", "client is not in an active room")
+		return
+	}
+
+	// Unauthenticated clients (guests) cannot modify the queue.
+	if !c.authenticated {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorForbidden,
+			Code:    "forbidden",
+			Message: "authentication required to modify the queue",
+		})
+		return
+	}
+
+	if !videoIDPattern.MatchString(msg.VideoID) {
+		h.sendErrorMessage(c, "invalid_video_id", "videoId must be an 11-character YouTube video ID")
+		return
+	}
+
+	if len(room.queue) >= MaxQueueItems {
+		h.sendErrorMessage(c, "queue_full", "room queue is full")
+		return
+	}
+
+	item := &queueItem{
+		ID:        c.id + "-" + fmt.Sprintf("%d", h.nowMs()),
+		VideoID:   msg.VideoID,
+		AddedBy:   c.userID,
+		Position:  len(room.queue),
+		VoteCount: 0,
+		Status:    QueueStatusQueued,
+		Votes:     make(map[string]string),
+	}
+	room.queue = append(room.queue, item)
+	room.queueRevision++
+
+	h.broadcastQueueStateLocked(room, h.nowMs())
+}
+
+func (h *Hub) handleQueueVote(c *client, msg inMessage) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if c.roomID == "" {
+		h.sendErrorMessage(c, "not_in_room", "client must join a room before voting")
+		return
+	}
+	room := h.rooms[c.roomID]
+	if room == nil {
+		h.sendErrorMessage(c, "not_in_room", "client is not in an active room")
+		return
+	}
+
+	// Unauthenticated clients (guests) cannot vote.
+	if !c.authenticated {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorForbidden,
+			Code:    "forbidden",
+			Message: "authentication required to vote",
+		})
+		return
+	}
+
+	if msg.Direction != VoteUp && msg.Direction != VoteDown {
+		h.sendErrorMessage(c, "invalid_direction", "direction must be 'up' or 'down'")
+		return
+	}
+
+	// Find the item.
+	var target *queueItem
+	found := false
+	for _, item := range room.queue {
+		if item.ID == msg.ItemID {
+			target = item
+			found = true
+			break
+		}
+	}
+	if !found {
+		h.sendErrorMessage(c, "not_found", "queue item not found")
+		return
+	}
+
+	// One vote per user per item; changing direction replaces the prior vote.
+	if prevDir, voted := target.Votes[c.userID]; voted {
+		if prevDir == msg.Direction {
+			// Same vote again is a no-op.
+			return
+		}
+		// Change direction: remove old vote, apply new.
+		if prevDir == VoteUp {
+			target.VoteCount--
+		} else {
+			target.VoteCount++
+		}
+	} else {
+		// New vote.
+		if msg.Direction == VoteUp {
+			target.VoteCount++
+		} else {
+			target.VoteCount--
+		}
+	}
+	target.Votes[c.userID] = msg.Direction
+
+	room.queueRevision++
+	h.broadcastQueueStateLocked(room, h.nowMs())
+}
+
+func (h *Hub) handleQueueRemove(c *client, msg inMessage) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if c.roomID == "" {
+		h.sendErrorMessage(c, "not_in_room", "client must join a room before modifying the queue")
+		return
+	}
+	room := h.rooms[c.roomID]
+	if room == nil {
+		h.sendErrorMessage(c, "not_in_room", "client is not in an active room")
+		return
+	}
+
+	// Unauthenticated clients (guests) cannot remove items.
+	if !c.authenticated {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorForbidden,
+			Code:    "forbidden",
+			Message: "authentication required to remove queue items",
+		})
+		return
+	}
+
+	// Only the host may remove items.
+	if !h.isAuthorizedForQueueWrite(room, c) {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorForbidden,
+			Code:    "forbidden",
+			Message: "only the room host may remove queue items",
+		})
+		return
+	}
+
+	var target *queueItem
+	found := false
+	for _, item := range room.queue {
+		if item.ID == msg.ItemID {
+			target = item
+			found = true
+			break
+		}
+	}
+	if !found {
+		h.sendErrorMessage(c, "not_found", "queue item not found")
+		return
+	}
+
+	target.Status = QueueStatusRemoved
+	room.queueRevision++
+
+	// Renumber remaining active items.
+	pos := 0
+	for _, item := range room.queue {
+		if item.Status == QueueStatusQueued || item.Status == QueueStatusPlaying {
+			item.Position = pos
+			pos++
+		}
+	}
+
+	h.broadcastQueueStateLocked(room, h.nowMs())
+}
+
+func (h *Hub) handleQueueSkip(c *client, msg inMessage) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if c.roomID == "" {
+		h.sendErrorMessage(c, "not_in_room", "client must join a room before skipping")
+		return
+	}
+	room := h.rooms[c.roomID]
+	if room == nil {
+		h.sendErrorMessage(c, "not_in_room", "client is not in an active room")
+		return
+	}
+
+	// Unauthenticated clients (guests) cannot skip.
+	if !c.authenticated {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorForbidden,
+			Code:    "forbidden",
+			Message: "authentication required to skip",
+		})
+		return
+	}
+
+	// Only the host may skip.
+	if !h.isAuthorizedForQueueWrite(room, c) {
+		h.sendToClient(c, ErrorMessage{
+			Type:    TypeErrorForbidden,
+			Code:    "forbidden",
+			Message: "only the room host may skip",
+		})
+		return
+	}
+
+	// Mark the current playing item as played and advance.
+	advanced := false
+	for _, item := range room.queue {
+		if item.Status == QueueStatusPlaying {
+			item.Status = QueueStatusPlayed
+			advanced = true
+			break
+		}
+	}
+	if advanced {
+		// Start playing the next queued item if any.
+		for _, item := range room.queue {
+			if item.Status == QueueStatusQueued {
+				item.Status = QueueStatusPlaying
+				room.playback = PlaybackState{
+					Action:          ActionPause,
+					Position:        0,
+					StartAtServerTs: h.nowMs(),
+					VideoID:         item.VideoID,
+				}
+				break
+			}
+		}
+	}
+	room.queueRevision++
+
+	if advanced {
+		h.broadcastLocked(room, PlaybackSyncMessage{
+			Type:            TypePlaybackSync,
+			RoomID:          room.id,
+			Revision:        room.revision,
+			Action:          room.playback.Action,
+			Position:        room.playback.Position,
+			StartAtServerTs: room.playback.StartAtServerTs,
+			SenderID:        c.id,
+			ServerTs:        h.nowMs(),
+			VideoID:         room.playback.VideoID,
+		})
+	}
+	h.broadcastQueueStateLocked(room, h.nowMs())
+}
+
 // detachFromRoomLocked removes c from its current room. The caller must hold
 // h.mu. If the room becomes empty it is deleted; otherwise the revision is
 // incremented, a departed host is replaced by the earliest remaining member,
@@ -492,12 +890,16 @@ func (h *Hub) detachFromRoomLocked(c *client, notifyClient bool) {
 	}
 
 	room.revision++
+	room.queueRevision++
 	if room.hostID == c.id {
 		// Temporary pre-auth host continuity: promote the earliest remaining
 		// member until M002 supplies authenticated ownership.
 		room.hostID = room.members[0].id
 	}
 	h.broadcastRoomStateLocked(room, h.nowMs())
+	if len(room.queue) > 0 {
+		h.broadcastQueueStateLocked(room, h.nowMs())
+	}
 }
 
 func (h *Hub) removeClient(c *client) {
@@ -562,6 +964,55 @@ func (h *Hub) sendRoomStateToLocked(room *room, c *client, now int64) {
 		Participants: roomParticipantIDs(room),
 		Playback:     room.playback,
 		ServerTs:     now,
+	})
+}
+
+func (h *Hub) broadcastQueueStateLocked(room *room, now int64) {
+	items := make([]QueueItem, 0, len(room.queue))
+	for _, item := range room.queue {
+		if item.Status == QueueStatusRemoved {
+			continue
+		}
+		items = append(items, QueueItem{
+			ID:        item.ID,
+			VideoID:   item.VideoID,
+			AddedBy:   item.AddedBy,
+			Position:  item.Position,
+			VoteCount: item.VoteCount,
+			Status:    item.Status,
+		})
+	}
+	message := QueueStateMessage{
+		Type:     TypeQueueState,
+		RoomID:   room.id,
+		Revision: room.queueRevision,
+		Items:    items,
+		ServerTs: now,
+	}
+	h.broadcastLocked(room, message)
+}
+
+func (h *Hub) sendQueueStateToLocked(room *room, c *client, now int64) {
+	items := make([]QueueItem, 0, len(room.queue))
+	for _, item := range room.queue {
+		if item.Status == QueueStatusRemoved {
+			continue
+		}
+		items = append(items, QueueItem{
+			ID:        item.ID,
+			VideoID:   item.VideoID,
+			AddedBy:   item.AddedBy,
+			Position:  item.Position,
+			VoteCount: item.VoteCount,
+			Status:    item.Status,
+		})
+	}
+	h.sendToClient(c, QueueStateMessage{
+		Type:     TypeQueueState,
+		RoomID:   room.id,
+		Revision: room.queueRevision,
+		Items:    items,
+		ServerTs: now,
 	})
 }
 

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/mahitss/Marove/apps/server/internal/auth"
 )
 
 const (
@@ -313,16 +315,30 @@ func TestNonHostPlaybackControlForbidden(t *testing.T) {
 }
 
 func TestHostPlaybackControlBroadcastsScheduledSync(t *testing.T) {
-	env := newTestHubEnv(t, WithClock(fixedTestClock()))
+	ticketStore := auth.NewTicketStore()
+	env := newTestHubEnv(t, WithClock(fixedTestClock()), WithTicketStore(ticketStore))
 	host := dialHubClient(t, env)
 	listener := dialHubClient(t, env)
 	const roomID = "room-sync"
 
+	// Authenticate the host.
+	hostTicket, _, err := ticketStore.Mint("host-user", "host-user", "https://app.example.com")
+	if err != nil {
+		t.Fatalf("mint host ticket: %v", err)
+	}
 	joinRoom(t, host.conn, roomID)
 	joinRoom(t, listener.conn, roomID)
 	var hostDrain RoomStateMessage
 	if msgType := readHubMessage(t, host.conn, &hostDrain); msgType != TypeRoomState {
 		t.Fatalf("host broadcast type = %q, want %q", msgType, TypeRoomState)
+	}
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":   TypeAuthExchange,
+		"ticket": hostTicket,
+	})
+	var ready SessionReadyMessage
+	if msgType := readHubMessage(t, host.conn, &ready); msgType != TypeSessionReady || !ready.Authenticated {
+		t.Fatalf("host auth response type = %q, authenticated=%v", msgType, ready.Authenticated)
 	}
 
 	wantStartAt := testFixedMs + PlaybackLeadTime.Milliseconds()
@@ -430,17 +446,32 @@ func TestHostPlaybackControlBroadcastsScheduledSync(t *testing.T) {
 }
 
 func TestHostPlaybackControlSharesVideoID(t *testing.T) {
-	env := newTestHubEnv(t, WithClock(fixedTestClock()))
+	ticketStore := auth.NewTicketStore()
+	env := newTestHubEnv(t, WithClock(fixedTestClock()), WithTicketStore(ticketStore))
 	host := dialHubClient(t, env)
 	listener := dialHubClient(t, env)
 	const roomID = "room-video"
 	const videoID = "dQw4w9WgXcQ"
+
+	// Authenticate the host.
+	hostTicket, _, err := ticketStore.Mint("host-user", "host-user", "https://app.example.com")
+	if err != nil {
+		t.Fatalf("mint host ticket: %v", err)
+	}
 
 	joinRoom(t, host.conn, roomID)
 	joinRoom(t, listener.conn, roomID)
 	var hostDrain RoomStateMessage
 	if msgType := readHubMessage(t, host.conn, &hostDrain); msgType != TypeRoomState {
 		t.Fatalf("host broadcast type = %q, want %q", msgType, TypeRoomState)
+	}
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":   TypeAuthExchange,
+		"ticket": hostTicket,
+	})
+	var ready SessionReadyMessage
+	if msgType := readHubMessage(t, host.conn, &ready); msgType != TypeSessionReady || !ready.Authenticated {
+		t.Fatalf("host auth response type = %q, authenticated=%v", msgType, ready.Authenticated)
 	}
 
 	// Host loads a video: the optional videoId travels with playback:control

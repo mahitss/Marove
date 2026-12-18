@@ -5,17 +5,25 @@ package hub
 // server to the WebSocket connection; client-supplied host flags or sender IDs
 // are never trusted.
 const (
-	TypeSessionReady    = "session:ready"
-	TypeTimePing        = "time:ping"
-	TypeTimePong        = "time:pong"
-	TypeRoomJoin        = "room:join"
-	TypeRoomLeave       = "room:leave"
-	TypeRoomLeft        = "room:left"
-	TypeRoomState       = "room:state"
-	TypePlaybackControl = "playback:control"
-	TypePlaybackSync    = "playback:sync"
-	TypeError           = "error"
-	TypeErrorForbidden  = "error:forbidden"
+	TypeSessionReady      = "session:ready"
+	TypeTimePing          = "time:ping"
+	TypeTimePong          = "time:pong"
+	TypeRoomJoin          = "room:join"
+	TypeRoomLeave         = "room:leave"
+	TypeRoomLeft          = "room:left"
+	TypeRoomState         = "room:state"
+	TypePlaybackControl   = "playback:control"
+	TypePlaybackSync      = "playback:sync"
+	TypeAuthExchange      = "auth:exchange"
+	TypeQueueAdd          = "queue:add"
+	TypeQueueVote         = "queue:vote"
+	TypeQueueRemove       = "queue:remove"
+	TypeQueueSkip         = "queue:skip"
+	TypeQueueState        = "queue:state"
+	TypeError             = "error"
+	TypeErrorForbidden    = "error:forbidden"
+	TypeErrorUnauthorized = "error:unauthorized"
+	TypeErrorRateLimited  = "error:rate_limited"
 )
 
 // Playback control actions accepted from a room's host.
@@ -25,26 +33,103 @@ const (
 	ActionSeek  = "seek"
 )
 
-// inMessage is the client-to-server envelope. Unknown fields (for example
-// forged role, host, or senderId claims) are ignored; the server derives the
-// sender identity from the connection itself.
-type inMessage struct {
-	Type         string   `json:"type"`
-	RoomID       string   `json:"roomId,omitempty"`
-	Action       string   `json:"action,omitempty"`
-	Position     *float64 `json:"position,omitempty"`
-	ClientSentAt int64    `json:"clientSentAt,omitempty"`
-	// VideoID optionally selects the YouTube video for the room. It must be an
-	// exact 11-character YouTube video ID, never a raw URL.
-	VideoID string `json:"videoId,omitempty"`
+// Queue vote directions.
+const (
+	VoteUp   = "up"
+	VoteDown = "down"
+)
+
+// Queue item statuses.
+const (
+	QueueStatusQueued  = "queued"
+	QueueStatusPlaying = "playing"
+	QueueStatusPlayed  = "played"
+	QueueStatusRemoved = "removed"
+)
+
+// AuthExchangeMessage is the client's first frame when authenticated. It
+// carries a single-use opaque ticket minted by /v1/auth/ws-ticket. The ticket
+// is never placed in a URL or query string.
+type AuthExchangeMessage struct {
+	Type   string `json:"type"`
+	Ticket string `json:"ticket"`
 }
 
-// SessionReadyMessage is sent once after upgrade. ClientID is the temporary
-// anonymous server-assigned identity used until M002 authentication.
+// AuthResult is included in session:ready to reflect the client's authenticated
+// identity. Empty/zero values mean the client is an unauthenticated guest.
+type AuthResult struct {
+	UserID        string `json:"userId,omitempty"`
+	DisplayName   string `json:"displayName,omitempty"`
+	PlatformRole  string `json:"platformRole,omitempty"`
+	Authenticated bool   `json:"authenticated"`
+}
+
+// QueueItem is an entry in a room's collaborative queue.
+type QueueItem struct {
+	ID        string `json:"id"`
+	VideoID   string `json:"videoId"`
+	AddedBy   string `json:"addedBy"`
+	Position  int    `json:"position"`
+	VoteCount int    `json:"voteCount"`
+	Status    string `json:"status"`
+}
+
+// queueItem is the internal representation with vote tracking.
+type queueItem struct {
+	ID        string
+	VideoID   string
+	AddedBy   string
+	Position  int
+	VoteCount int
+	Status    string
+	Votes     map[string]string // userID -> direction (up/down)
+}
+
+// QueueStateMessage is broadcast to every room member whenever the queue
+// changes. Items are ordered by position.
+type QueueStateMessage struct {
+	Type     string      `json:"type"`
+	RoomID   string      `json:"roomId"`
+	Revision uint64      `json:"revision"`
+	Items    []QueueItem `json:"items"`
+	ServerTs int64       `json:"serverTs"`
+}
+
+// QueueAddMessage is sent by a client to add a video to the room queue.
+type QueueAddMessage struct {
+	Type    string `json:"type"`
+	VideoID string `json:"videoId"`
+}
+
+// QueueVoteMessage is sent by a client to vote on a queue item.
+type QueueVoteMessage struct {
+	Type      string `json:"type"`
+	ItemID    string `json:"itemId"`
+	Direction string `json:"direction"`
+}
+
+// QueueRemoveMessage is sent by a host/DJ to remove a queue item.
+type QueueRemoveMessage struct {
+	Type   string `json:"type"`
+	ItemID string `json:"itemId"`
+}
+
+// QueueSkipMessage is sent by a host/DJ to skip the current queue item.
+type QueueSkipMessage struct {
+	Type string `json:"type"`
+}
+
+// SessionReadyMessage is sent once after upgrade. ClientID is the server-assigned
+// identity. When authenticated, UserID/DisplayName/PlatformRole are populated
+// and Authenticated is true; otherwise the client is a read-only guest.
 type SessionReadyMessage struct {
-	Type     string `json:"type"`
-	ClientID string `json:"clientId"`
-	ServerTs int64  `json:"serverTs"`
+	Type          string `json:"type"`
+	ClientID      string `json:"clientId"`
+	ServerTs      int64  `json:"serverTs"`
+	UserID        string `json:"userId,omitempty"`
+	DisplayName   string `json:"displayName,omitempty"`
+	PlatformRole  string `json:"platformRole,omitempty"`
+	Authenticated bool   `json:"authenticated"`
 }
 
 // TimePongMessage is the NTP-style clock calibration response. All timestamps
@@ -56,8 +141,10 @@ type TimePongMessage struct {
 	ServerSentAt int64  `json:"serverSentAt"`
 }
 
-// ErrorMessage reports a rejected command. Type is "error" for general errors
-// and "error:forbidden" when a non-host attempts playback:control.
+// ErrorMessage reports a rejected command. Type is "error" for general errors,
+// "error:forbidden" when authorization is denied, "error:unauthorized" when
+// authentication is required or failed, and "error:rate_limited" when the
+// client exceeds its rate limit.
 type ErrorMessage struct {
 	Type    string `json:"type"`
 	Code    string `json:"code,omitempty"`
@@ -106,4 +193,24 @@ type PlaybackSyncMessage struct {
 	SenderID        string  `json:"senderId"`
 	ServerTs        int64   `json:"serverTs"`
 	VideoID         string  `json:"videoId,omitempty"`
+}
+
+// inMessage is the client-to-server envelope. Unknown fields (for example
+// forged role, host, or senderId claims) are ignored; the server derives the
+// sender identity from the connection itself.
+type inMessage struct {
+	Type         string   `json:"type"`
+	RoomID       string   `json:"roomId,omitempty"`
+	Action       string   `json:"action,omitempty"`
+	Position     *float64 `json:"position,omitempty"`
+	ClientSentAt int64    `json:"clientSentAt,omitempty"`
+	// VideoID optionally selects the YouTube video for the room. It must be an
+	// exact 11-character YouTube video ID, never a raw URL.
+	VideoID string `json:"videoId,omitempty"`
+	// Ticket is an opaque single-use auth ticket sent as the first frame.
+	Ticket string `json:"ticket,omitempty"`
+	// ItemID targets a specific queue item for vote/remove operations.
+	ItemID string `json:"itemId,omitempty"`
+	// Direction is the vote direction (up/down).
+	Direction string `json:"direction,omitempty"`
 }
