@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { BrandMark } from "@/components/brand-mark";
 import { HomeActions } from "@/components/home-actions";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 export const metadata: Metadata = {
   title: { absolute: "MAROVE — Listen together, in sync." },
@@ -23,6 +24,7 @@ export default function HomePage() {
             Marove
           </span>
         </Link>
+        <ThemeToggle />
         <p className="hidden text-xs font-medium uppercase tracking-[0.18em] text-neutral-500 sm:block">
           M002.1 · Live sync room
         </p>
