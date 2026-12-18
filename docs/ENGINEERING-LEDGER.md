@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-18 (M002.4)
+- **Last updated:** 2026-12-18 (M003.1)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 commit SHA (`1228ae7…`), M001.3 commit SHA (`9377f12…`), and M002.1 commit SHA (`94c7fa5…`) are recorded below after approval/merge. The M001.4a docs commit SHA is recorded in the M001.4a completion report and can be appended once the branch is approved/merged.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 commit SHA is recorded in the M003.1 completion report and can be appended once the branch is approved/merged.
 
 ## 1. Current Repository State
 
@@ -12,13 +12,13 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M002.2, commit `4fcee66` (pushed to `origin/main`) |
-| Local `main` | `510ce2f` — includes M002.3 (fast-forwarded locally; not pushed) |
-| Active working branch | `feat/m002-4-queue-ui-csp` (created from `main` at `510ce2f`) |
+| Approved baseline on `main` | M002.4, commit `025c7ab` (includes M002.3 `510ce2f`; pushed to `origin/main`) |
+| Local `main` | `025c7ab` — matches `origin/main`; M002.3 and M002.4 merged and pushed |
+| Active working branch | `chore/m003-1-ci-deploy-prep` (created from `main` at `025c7ab`; not merged, not pushed) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `4fcee66` — M002.2 merged (pushed) |
-| Current milestone | M002.4 — Live Queue UI Wiring, CSP Hardening & Race-Detector Verification; implemented on branch `feat/m002-4-queue-ui-csp`, awaiting review |
-| Next gated implementation milestone | M002.4 review/merge |
+| Remote `main` | `025c7ab` — M002.3 and M002.4 merged (pushed) |
+| Current milestone | M003.1 — CI Quality Gates & Deployment Preparation; implemented on `chore/m003-1-ci-deploy-prep`, awaiting review |
+| Next gated implementation milestone | M003.1 review/merge, then M003.2 live deployment (explicit approval required) |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -276,8 +276,9 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M002.3 — Go Hub `auth:exchange`, Collaborative Queue & Per-Client Rate Limiting
 
-- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (fast-forwarded into local `main` at `510ce2f`; not pushed to `origin/main`).
+- **Status:** **APPROVED** — merged into `main` at `510ce2f` and pushed to `origin/main` (together with M002.4; `main` at `025c7ab01c92beff38edd8d90f09b700eba1be0f`).
 - **Commit SHA:** `510ce2fdf1d8a9a730476ae89d449bfd0b0da3d6` (`feat(hub): add WS auth:exchange, collaborative queue & per-client rate limiting`).
+- **Approval / merge evidence:** Approval recorded in the M003.1 directive; fast-forward merged into `main` with M002.4 and pushed to `origin/main` at `025c7ab01c92beff38edd8d90f09b700eba1be0f`; local `main`, `origin/main`, and remote refs converged at `025c7ab`.
 - **Scope executed (`apps/server`):**
   - `internal/hub/protocol.go`: added `auth:exchange`, `queue:add`, `queue:vote`, `queue:remove`, `queue:skip`, `queue:state`, `error:rate_limited`, `error:unauthorized`; queue item/state messages mirroring the DB schema fields.
   - `internal/hub/hub.go`: consumes single-use WS tickets via `auth:exchange` and rebinds verified identity (`session:ready` with `authenticated`, `userId`, `displayName`, `platformRole`); denies guest playback/queue writes (`error:forbidden`); enforces host authorization for playback/remove/skip; collaborative queue with strict 11-char `videoId` validation, 50-item cap, one vote per user per item with direction changes, removed items filtered from broadcasts; per-client message rate limiter returning `{"type":"error:rate_limited","code":"rate_limited",...}`.
@@ -289,10 +290,11 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M002.4 — Live Queue UI Wiring, CSP Hardening & Race-Detector Verification
 
-- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (on branch `feat/m002-4-queue-ui-csp`; not merged, not pushed).
+- **Status:** **APPROVED** — merged into `main` at `025c7ab` and pushed to `origin/main`.
 - **Type:** Implementation & security hardening.
-- **Branch:** `feat/m002-4-queue-ui-csp`, started from `main` at `510ce2fdf1d8a9a730476ae89d449bfd0b0da3d6`.
-- **Commit SHA:** recorded in this commit's report (branch commit, not merged).
+- **Branch:** `feat/m002-4-queue-ui-csp`, started from `main` at `510ce2fdf1d8a9a730476ae89d449bfd0b0da3d6`; fast-forward merged into `main` and pushed to `origin/main`.
+- **Commit SHA:** `025c7ab01c92beff38edd8d90f09b700eba1be0f` (`feat(web): wire collaborative queue UI, strict CSP & rate-limit alignment`).
+- **Approval / merge evidence:** Approval recorded in the M003.1 directive; local `main`, `origin/main`, and remote refs verified at `025c7ab`; working tree clean; no PR created.
 - **Scope executed:**
   - `apps/web/lib/sync-protocol.ts`: typed `queue:state` parser with strict item validation (11-char `videoId`, statuses `queued|playing|played|removed`, ids/addedBy/position/voteCount); client message types for `queue:add`, `queue:vote`, `queue:remove`, `queue:skip`; `error:rate_limited` / `error:unauthorized` aligned with `protocol.go`; optional authenticated identity fields on `session:ready`; `isRateLimitedError` helper.
   - `apps/web/lib/sync-client.ts`: senders `sendQueueAdd` (strict `isValidYouTubeVideoId`), `sendQueueVote`, `sendQueueRemove`, `sendQueueSkip`; `onQueueState` and `onReady` callbacks; `session:ready` identity refresh no longer resends `room:join`/clock probes; `error:unauthorized` handled as auth-required.
@@ -307,7 +309,29 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 - **Security & CSP summary:** `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://i.ytimg.com https://www.youtube.com https://www.youtube-nocookie.com https://s.ytimg.com; font-src 'self' data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' <derived sync origins>; manifest-src 'self'` (dev-only additionally allows `'unsafe-eval'` and `ws:`/`wss:` for HMR). Only validated 11-char YouTube IDs reach the player/queue item rendering; zero localStorage tokens; no secrets in `NEXT_PUBLIC_*`; staged secret scan 0 matches.
 - **Not changed:** zero `db/migrations/` changes; no new npm dependencies; no committed `.env*` or binaries.
 - **Known limitations / unverified items:** live two-tab browser E2E against a running hub not automated (R-014); queue shows validated video IDs (no fetched titles — no extra third-party origin or fake metadata); DJ grants/room settings remain future milestones; deployment pending M003.
-- **Next gate:** independent review of M002.4, then explicit merge/push authorization.
+- **Next gate (at implementation time):** independent review of M002.4, then explicit merge/push authorization — completed at `025c7ab`. Next: M003.1 CI/deployment preparation (recorded below); live deployment M003.2 remains separately gated.
+
+### M003.1 — CI Quality Gates & Deployment Preparation
+
+- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (on branch `chore/m003-1-ci-deploy-prep`; not merged, not pushed).
+- **Type:** CI, container, and deployment configuration plus runbook/ledger documentation only.
+- **Branch:** `chore/m003-1-ci-deploy-prep`, started from `main` at `025c7ab01c92beff38edd8d90f09b700eba1be0f`.
+- **Commit SHA:** recorded in the M003.1 completion report (branch commit; not merged, not pushed).
+- **Scope executed:**
+  - `.github/workflows/ci.yml`: triggers `push` and `pull_request` targeting `main`; top-level `permissions: contents: read`; zero secrets; read-only least-privilege checkout. Job `server` (Go `1.27.5`, working directory `apps/server`): `go version`, `gofmt -l .` gate failing on any output, `go vet ./...`, `CGO_ENABLED=1 go test -race -count=1 ./...`, `go build ./cmd/marove`, `go build ./cmd/migrate`. Job `web` (Node `24.11.0`, pnpm `12.18.0` via `pnpm/action-setup@v4`, working directory `apps/web`): `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm lint`, `pnpm exec tsc --noEmit`, `pnpm build`, `pnpm audit --audit-level moderate`.
+  - `apps/server/Dockerfile` + `apps/server/.dockerignore`: multi-stage build using `golang:1.27.5-alpine` builder with `CGO_ENABLED=0` static binaries `/marove` and `/migrate`, copied into `gcr.io/distroless/static-debian12:nonroot`; runs as non-root (`USER nonroot:nonroot`), `WORKDIR /`, `EXPOSE 8080`, default `ENTRYPOINT ["/marove"]`; `/migrate` is never run on container boot and must be invoked explicitly with `--entrypoint /migrate ... up`. `.dockerignore` excludes `.git`, env files, binaries/test artifacts, `tmp/`, and `bin/` from the `apps/server` build context.
+  - `render.yaml`: Render Blueprint for Render Free Docker web service `marove-sync` (`rootDir: apps/server`, `dockerfilePath: ./Dockerfile`, `dockerContext: .`, health check `/healthz`, `autoDeployTrigger: "off"` so migrations stay explicit); pins non-secret `APP_ENV=production`, `PORT=8080`, `DB_POOL_MAX=6`; `sync: false` placeholders for `ALLOWED_ORIGINS`, `DATABASE_URL`, `SUPABASE_JWKS_URL`, `SUPABASE_JWT_AUDIENCE`, and `SUPABASE_JWT_ISSUER`; zero hardcoded credentials or real URLs.
+  - `apps/web/vercel.json`: minimal Vercel project config (`framework: nextjs`, `installCommand: pnpm install --frozen-lockfile`, `buildCommand: pnpm build`); Root Directory `apps/web`, Node 24.x, and pnpm `12.18.0` (from `packageManager`) documented in the runbook.
+  - `docs/DEPLOYMENT-RUNBOOK.md`: exact environment variable tables for Vercel, Render, and the migration runner; ordered procedure — (1) Supabase project, asymmetric auth keys, explicit migrations (`go -C apps/server build ...` from repo root or optional Docker `--entrypoint /migrate` with mounted `db/migrations`), profile seeding — (2) Render deploy + `/healthz` and rejected-Origin checks — (3) Vercel deploy with build-time `NEXT_PUBLIC_SYNC_URL=wss://<render-host>/ws`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` — (4) Render `ALLOWED_ORIGINS` set to the exact `https://<vercel-domain>` — (5) two-browser live smoke test covering guest sync, auth cookies, collaborative queue, and `/admin` 401/403/200 checks; Free-tier notes (Render Free 15-minute idle spin-down and ~30-60s cold start; Supabase Free pooling with default `6`/hard cap `8`; Vercel build-time env inlining); rollback via Vercel promote/rollback and Render rollback/manual redeploy; forward-only fix-forward DB policy with expand→migrate→contract and verified logical exports; explicit warnings against `ALLOWED_ORIGINS=*`, `NEXT_PUBLIC_*` server secrets, real values in docs, and automatic migrations.
+- **Verification evidence (run from `C:\dev\marove`):**
+  - YAML syntax/semantics (`python` 3.13 + PyYAML 6.0.2): `ci.yml` valid YAML — triggers `push`/`pull_request` on `main`, top-level `permissions: contents: read`, jobs `server`/`web`, all required commands present, zero `secrets.` references; `render.yaml` valid YAML — `marove-sync` Free Docker web service, `rootDir: apps/server`, health check `/healthz`, `autoDeployTrigger` string `"off"`, 3 pinned non-secret values, 5 `sync: false` placeholders.
+  - Official schema validation (Python `jsonschema` 4.26.0): `render.yaml` validates against `https://render.com/schema/render.yaml.json`; `apps/web/vercel.json` validates against `https://openapi.vercel.sh/vercel.json` (JSON parse valid, keys `$schema`, `framework`, `installCommand`, `buildCommand`).
+  - `apps/server/cmd/migrate` runbook build recipe `go -C apps/server build -o ../../migrate-check.exe ./cmd/migrate` → exit `0`; artifact present and removed; no binaries committed.
+  - Staged secret-pattern scan → `0` credential-like matches; staged files limited to the 7 scoped config/docs files; zero changes under `apps/web/app/`, `apps/web/lib/`, `apps/server/internal/`, `db/migrations/`; `git diff --cached --check` → exit `0`.
+  - **Docker:** CLI installed (`docker 29.9.3`) but daemon unavailable (`dockerDesktopLinuxEngine` pipe not found; `com.docker.service` Stopped/Manual) → `docker build` and container smoke were **not executed**; image remains unverified and is recorded in the M003.1 report for M003.2 validation.
+- **Not changed (intentional):** zero changes to `apps/web/app/`, `apps/web/lib/`, `apps/web/next.config.ts`, `apps/web/package.json`, `apps/web/pnpm-lock.yaml`, `apps/server/internal/`, `apps/server/cmd/`, `apps/server/go.mod`, `apps/server/go.sum`, `db/migrations/`, root `.env.example`; no application logic or dependency changes; no live deployment; no secrets or real URLs; no commit to `main`, merge, or push.
+- **Known limitations / unverified items:** Docker image build/non-root runtime smoke unverified on this host (daemon unavailable); GitHub Actions workflow not yet executed remotely (requires push/merge approval); live Supabase migrations, auth/JWKS login, Render/Vercel deploys, and two-browser smoke test are deferred to M003.2. Pre-existing web BFF profile mapping mismatch (`rest.ts` reads camelCase `platformRole`/`displayName` from snake_case PostgREST columns) may block `/admin` UI gating for a real `platform_admin`; recorded for M003.2 verification under a separately approved app-code change (out of M003.1 scope).
+- **Next gate:** independent review of M003.1, explicit merge/push approval, then M003.2 live deployment with real environment values configured only in platform secret stores.
 
 ## 5. Open Risks and Follow-Ups
 
@@ -326,14 +350,15 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | R-011 | Platform Admin audit storage/retention not yet designed. | Medium | Admin audit ADR before admin features. | Resolved by design — ADR-003 specifies append-only `admin_audit_logs` with revokes/RLS/trigger/fail-closed writes (pending approval); retention/export policy still open |
 | R-012 | ESLint 10.17.0 is outside peer dependency ranges declared by `eslint-plugin-import@2.32.0`, `eslint-plugin-jsx-a11y@6.10.2`, and `eslint-plugin-react@7.37.5`; `pnpm peers check` reports warnings. ESLint 9 is deprecated upstream. | Low | Monitor upstream releases; lint verified passing on current code; revisit dependency versions when plugins support ESLint 10. | Open — accepted for M001.2 |
 | R-013 | No Content Security Policy (CSP) yet; only baseline response headers are configured. | Medium | Add a reviewed CSP (including YouTube IFrame requirements where needed) before production release. | **Resolved in M002.4** - strict build-time CSP in `apps/web/lib/csp.ts` + `next.config.ts`; no `'unsafe-eval'` in production; `'unsafe-inline'` documented for Next.js inline bootstrap scripts and Tailwind/Next styles; YouTube IFrame hosts allowlisted; `connect-src` limited to `'self'` + configured sync origin |
-| R-014 | Web app is not deployed to Vercel and has no automated E2E/a11y browser test suite. Automated unit tests cover pure client env/clock/playback/room-code/protocol/YouTube parsing (23 tests in M002.1); live two-tab sync was verified manually against the local Go server. | Medium | Deploy only with authorization; expand automated browser coverage in a later gate. | Open |
+| R-014 | Web app is not deployed to Vercel and has no automated E2E/a11y browser test suite. Automated unit tests cover pure client env/clock/playback/room-code/protocol/YouTube parsing (23 tests in M002.1); live two-tab sync was verified manually against the local Go server. | Medium | Deploy only with authorization; expand automated browser coverage in a later gate. | Open — Vercel config + deployment runbook prepared in M003.1; live deployment and two-browser smoke test pending M003.2 |
 | R-015 | Sync hub state is ephemeral in-memory; restart loses rooms/playback. Host authority is a temporary connection-bound first-joiner role with automatic promotion, not authenticated or durable ownership. M002.1 UI follows this: a reconnecting former host receives a new `clientId` and appears as a listener until the server promotes them. | Medium | Persistence/auth/room ownership milestones; reconnect snapshot design. | Open — accepted for M001.3/M002.1; ADR-002/ADR-003 design durable ownership/playback snapshot, runtime integration still pending M001.4b+ |
 | R-016 | Sync server has no per-IP/session connection or message rate limits, room member cap, or application ping/pong keepalive yet; current protections are a 4 KiB read limit, bounded send queue (32), 5s write timeout, and room-ID validation. | Medium | Rate limiting/hardening gate (THREAT-MODEL §6.5) before production. | **Partially mitigated in M002.3** — per-client message token-bucket rate limiter wired in hub (`error:rate_limited`, 10/sec, burst 20); per-IP connection cap, room member cap, and keepalive still open |
-| R-017 | Sync server is not deployed to Render and has not been load-tested; verification is local unit/integration tests plus a local binary smoke test. | Medium | Deployment/load-test gate with explicit authorization. | Open |
+| R-017 | Sync server is not deployed to Render and has not been load-tested; verification is local unit/integration tests plus a local binary smoke test. | Medium | Deployment/load-test gate with explicit authorization. | Open — Dockerfile, Render Blueprint, and runbook prepared in M003.1 (container build unverified on prep host); live Render deploy and load test pending M003.2 |
 | R-018 | Race-detector tests on the bootstrap Windows host need `CGO_ENABLED=1` and a GCC with `cc1`; the default `.cargo\bin\gcc.exe` shim fails, so w64devkit GCC 16.2.0 must be prepended to `PATH`. | Low | Developer environment note; no runtime impact. | Documented |
 | R-019 | M002.1 added an optional `videoId` field to the playback protocol so hosts can select YouTube videos; server support is additive and validated, but video selection remains ephemeral with in-memory room state and older clients would ignore the field. | Low | Persistence milestone or protocol versioning when long-lived rooms are added. | Open — accepted for M002.1; ADR-002 persists validated `current_video_id` in saved rooms when M001.4b+ integrates storage |
 | R-020 | Repo-owned Go migrator replaces Supabase CLI migration history; Supabase Free backup/PITR availability is not assumed, so destructive migrations depend on verified logical exports and operator discipline. | Medium | ADR-002; verify backups/restore during M001.4b and before any destructive production migration. | Open — accepted with documented backup/export and expand–migrate–contract policy |
 | R-021 | Audit immutability on Supabase Free relies on grants, RLS, and triggers; a table owner/superuser can still disable triggers and no WORM storage is assumed. Audit retention/export and optional external digest are not yet approved. | Medium | ADR-003; Product Owner retention/export decision before admin features ship. | Open — accepted residual risk pending sign-off |
+| R-022 | Web BFF `/api/auth/session` reads camelCase `platformRole`/`displayName` from snake_case PostgREST profile rows (`apps/web/lib/supabase/rest.ts`), so the `/admin` UI gate may deny a real database `platform_admin` even though Go `/api/admin/*` RBAC resolves the DB role correctly. | High (pre-live) | Confirm in M003.2 live smoke test; fix requires a separately approved application change touching `apps/web/lib/` (out of scope for M003.1). | Open — recorded in M003.1 deployment prep |
 
 ## 6. Verification Commands
 
@@ -429,6 +454,25 @@ gofmt -l .
 go vet ./...
 go test -count=1 ./...
 go test -race -count=1 ./...
+```
+
+Run from `C:\dev\marove` for M003.1 CI/deployment preparation (branch `chore/m003-1-ci-deploy-prep`):
+
+```powershell
+# YAML/JSON parse validation.
+python -c "import yaml, json; yaml.safe_load(open(r'.github/workflows/ci.yml', encoding='utf-8')); yaml.safe_load(open('render.yaml', encoding='utf-8')); json.load(open(r'apps/web/vercel.json', encoding='utf-8')); print('YAML/JSON parse: OK')"
+# Official JSON schemas (Render + Vercel) were also validated with Python jsonschema 4.26.0:
+#   https://render.com/schema/render.yaml.json
+#   https://openapi.vercel.sh/vercel.json
+# Optional only when the Docker daemon is running:
+docker build -f apps/server/Dockerfile -t marove:latest apps/server
+docker inspect --format '{{.Config.User}}' marove:latest
+docker run --rm --entrypoint /migrate marove:latest
+# Scoped staging + hygiene:
+git add .github/workflows/ci.yml apps/server/Dockerfile apps/server/.dockerignore render.yaml apps/web/vercel.json docs/DEPLOYMENT-RUNBOOK.md docs/ENGINEERING-LEDGER.md
+git diff --cached --name-only
+git diff --cached --check
+# Staged secret scan over added lines must report 0 credential-like matches.
 ```
 
 Run from `C:\dev\marove` for the M002.1 live two-terminal check (temporary `apps/web/.env.local` is git-ignored; remove after testing):

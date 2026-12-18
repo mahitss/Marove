@@ -1,0 +1,31 @@
+# Render Blueprint for the MAROVE Go sync server (Render Free, Docker).
+# Secrets and environment-specific values are intentionally unset here:
+# enter them in the Render Dashboard (sync: false). Never commit real values.
+services:
+  - type: web
+    name: marove-sync
+    runtime: docker
+    plan: free
+    branch: main
+    rootDir: apps/server
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PORT
+        value: "8080"
+      - key: DB_POOL_MAX
+        value: "6"
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_JWKS_URL
+        sync: false
+      - key: SUPABASE_JWT_AUDIENCE
+        sync: false
+      - key: SUPABASE_JWT_ISSUER
+        sync: false

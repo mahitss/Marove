@@ -1,0 +1,11 @@
+# Build context is apps/server. Exclude local state, secrets, and test artifacts.
+.git
+.gitignore
+.env
+.env.*
+*.exe
+*.test
+*.out
+*.log
+tmp/
+bin/
