@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-18 (M003.1)
+- **Last updated:** 2026-12-18 (M003.1 + M003.1a)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 commit SHA is recorded in the M003.1 completion report and can be appended once the branch is approved/merged.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (R-022 remediation) commit SHA is recorded in the M003.1a completion report.
 
 ## 1. Current Repository State
 
@@ -12,13 +12,13 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M002.4, commit `025c7ab` (includes M002.3 `510ce2f`; pushed to `origin/main`) |
-| Local `main` | `025c7ab` — matches `origin/main`; M002.3 and M002.4 merged and pushed |
-| Active working branch | `chore/m003-1-ci-deploy-prep` (created from `main` at `025c7ab`; not merged, not pushed) |
+| Approved baseline on `main` | M003.1 + M003.1a — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`) plus R-022 remediation M003.1a; merged and pushed to `origin/main` |
+| Local `main` | `432ba14` plus M003.1a (SHA in completion report) — matches `origin/main`; M003.1 and M003.1a merged and pushed |
+| Active working branch | None — `chore/m003-1-ci-deploy-prep` (`432ba14`) and `fix/r-022-profile-mapping` merged into `main` and pushed |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `025c7ab` — M002.3 and M002.4 merged (pushed) |
-| Current milestone | M003.1 — CI Quality Gates & Deployment Preparation; implemented on `chore/m003-1-ci-deploy-prep`, awaiting review |
-| Next gated implementation milestone | M003.1 review/merge, then M003.2 live deployment (explicit approval required) |
+| Remote `main` | M003.1 + M003.1a merged (pushed) |
+| Current milestone | M003.1a — R-022 Profile Field Mapping Remediation; merged with M003.1, CI triggered on `main` |
+| Next gated implementation milestone | M003.2 — live Supabase/Render/Vercel deployment and two-browser smoke test (explicit approval required) |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -313,10 +313,10 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 
 ### M003.1 — CI Quality Gates & Deployment Preparation
 
-- **Status:** `IMPLEMENTED` / locally verified — **AWAITING INDEPENDENT REVIEW** (on branch `chore/m003-1-ci-deploy-prep`; not merged, not pushed).
+- **Status:** **APPROVED** — merge into `main` and push to `origin/main` authorized; merged together with M003.1a (R-022 remediation).
 - **Type:** CI, container, and deployment configuration plus runbook/ledger documentation only.
 - **Branch:** `chore/m003-1-ci-deploy-prep`, started from `main` at `025c7ab01c92beff38edd8d90f09b700eba1be0f`.
-- **Commit SHA:** recorded in the M003.1 completion report (branch commit; not merged, not pushed).
+- **Commit SHA:** `432ba14be2279ad966e15e9d78ff8ea3f69e97c5` (`chore(deploy): add CI gates, non-root container, Render/Vercel config & runbook`); merged into `main` and pushed to `origin/main`.
 - **Scope executed:**
   - `.github/workflows/ci.yml`: triggers `push` and `pull_request` targeting `main`; top-level `permissions: contents: read`; zero secrets; read-only least-privilege checkout. Job `server` (Go `1.27.5`, working directory `apps/server`): `go version`, `gofmt -l .` gate failing on any output, `go vet ./...`, `CGO_ENABLED=1 go test -race -count=1 ./...`, `go build ./cmd/marove`, `go build ./cmd/migrate`. Job `web` (Node `24.11.0`, pnpm `12.18.0` via `pnpm/action-setup@v4`, working directory `apps/web`): `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm lint`, `pnpm exec tsc --noEmit`, `pnpm build`, `pnpm audit --audit-level moderate`.
   - `apps/server/Dockerfile` + `apps/server/.dockerignore`: multi-stage build using `golang:1.27.5-alpine` builder with `CGO_ENABLED=0` static binaries `/marove` and `/migrate`, copied into `gcr.io/distroless/static-debian12:nonroot`; runs as non-root (`USER nonroot:nonroot`), `WORKDIR /`, `EXPOSE 8080`, default `ENTRYPOINT ["/marove"]`; `/migrate` is never run on container boot and must be invoked explicitly with `--entrypoint /migrate ... up`. `.dockerignore` excludes `.git`, env files, binaries/test artifacts, `tmp/`, and `bin/` from the `apps/server` build context.
@@ -329,9 +329,30 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - `apps/server/cmd/migrate` runbook build recipe `go -C apps/server build -o ../../migrate-check.exe ./cmd/migrate` → exit `0`; artifact present and removed; no binaries committed.
   - Staged secret-pattern scan → `0` credential-like matches; staged files limited to the 7 scoped config/docs files; zero changes under `apps/web/app/`, `apps/web/lib/`, `apps/server/internal/`, `db/migrations/`; `git diff --cached --check` → exit `0`.
   - **Docker:** CLI installed (`docker 29.9.3`) but daemon unavailable (`dockerDesktopLinuxEngine` pipe not found; `com.docker.service` Stopped/Manual) → `docker build` and container smoke were **not executed**; image remains unverified and is recorded in the M003.1 report for M003.2 validation.
-- **Not changed (intentional):** zero changes to `apps/web/app/`, `apps/web/lib/`, `apps/web/next.config.ts`, `apps/web/package.json`, `apps/web/pnpm-lock.yaml`, `apps/server/internal/`, `apps/server/cmd/`, `apps/server/go.mod`, `apps/server/go.sum`, `db/migrations/`, root `.env.example`; no application logic or dependency changes; no live deployment; no secrets or real URLs; no commit to `main`, merge, or push.
-- **Known limitations / unverified items:** Docker image build/non-root runtime smoke unverified on this host (daemon unavailable); GitHub Actions workflow not yet executed remotely (requires push/merge approval); live Supabase migrations, auth/JWKS login, Render/Vercel deploys, and two-browser smoke test are deferred to M003.2. Pre-existing web BFF profile mapping mismatch (`rest.ts` reads camelCase `platformRole`/`displayName` from snake_case PostgREST columns) may block `/admin` UI gating for a real `platform_admin`; recorded for M003.2 verification under a separately approved app-code change (out of M003.1 scope).
-- **Next gate:** independent review of M003.1, explicit merge/push approval, then M003.2 live deployment with real environment values configured only in platform secret stores.
+- **Not changed (intentional):** zero changes to `apps/web/app/`, `apps/web/lib/`, `apps/web/next.config.ts`, `apps/web/package.json`, `apps/web/pnpm-lock.yaml`, `apps/server/internal/`, `apps/server/cmd/`, `apps/server/go.mod`, `apps/server/go.sum`, `db/migrations/`, root `.env.example`; no application logic or dependency changes; no live deployment; no secrets or real URLs; at implementation time, no commit to `main`, merge, or push (merge/push approved later and recorded above).
+- **Known limitations / unverified items:** Docker image build/non-root runtime smoke unverified on this host (daemon unavailable); GitHub Actions workflow execution pending first push to `main`; live Supabase migrations, auth/JWKS login, Render/Vercel deploys, and two-browser smoke test are deferred to M003.2. R-022 (profile mapping mismatch identified during M003.1 prep) was remediated in M003.1a before merge/push; live verification remains part of M003.2.
+- **Next gate (at implementation time):** independent review of M003.1 and explicit merge/push approval — completed by the merge directive; merged/pushed together with M003.1a. Next: M003.2 live deployment with real environment values configured only in platform secret stores.
+
+### M003.1a — R-022 Profile Field Mapping Remediation
+
+- **Status:** `IMPLEMENTED` / locally verified — merged into `main` and pushed to `origin/main` together with M003.1 (fast-forward from branch `fix/r-022-profile-mapping`).
+- **Type:** Tiny, surgical web BFF bug fix + regression test; only R-022 remediation.
+- **Branch:** `fix/r-022-profile-mapping`, started from `chore/m003-1-ci-deploy-prep` at `432ba14be2279ad966e15e9d78ff8ea3f69e97c5`.
+- **Commit SHA:** recorded in the M003.1a completion report (branch commit; merged into `main` and pushed).
+- **Scope executed:**
+  - `apps/web/lib/supabase/rest.ts`: added the raw PostgREST row shape (`platform_role`, `display_name`, `status`) and mapped those snake_case columns to `SupabaseProfile`'s camelCase `platformRole`/`displayName`/`status` in `getProfile`. This fixes R-022 so `/api/auth/session` reports the database `platform_role` and `/admin` UI gating recognizes a seeded `platform_admin`. No query/select changes, no auth/RBAC weakening, no new network calls.
+  - `apps/web/lib/supabase/rest.test.ts` + `apps/web/package.json`: added two regression tests verifying snake_case PostgREST profile rows map to camelCase (including `platform_admin`/display name/status) and empty rows still return `supabase_profile_failed:no_row`; wired the test file into `pnpm test`.
+  - `docs/DEPLOYMENT-RUNBOOK.md`: replaced the stale M003.1 pre-live R-022 warning with the remediation note; live Supabase verification remains in the M003.2 smoke test.
+  - `docs/ENGINEERING-LEDGER.md`: recorded M003.1 approval/merge/push, M003.1a remediation, and R-022 resolution status.
+- **Verification evidence (run from `C:\dev\marove\apps\web`):**
+  - `pnpm test` → 54 tests, 54 pass, 0 fail (52 prior + 2 new `rest.test.ts` tests).
+  - `pnpm lint` → 0 errors, 1 pre-existing warning (`_url` unused in `sync-client.test.ts:51`).
+  - `pnpm exec tsc --noEmit` → exit `0` (no output).
+  - `pnpm build` → exit `0` (Next.js 16.5.2 production build compiled/generated 14 pages).
+  - `pnpm audit --audit-level moderate` → `No known vulnerabilities found`, exit `0`.
+  - `git diff --cached --check` → exit `0`; staged secret scan → 0 matches; `main` pushed to `origin/main` with SHA verified; GitHub Actions CI triggered on `main`.
+- **Not changed:** no changes to `apps/web/app/`, `apps/server/`, `db/migrations/`, Auth/RBAC policy, cookies, CSP, dependencies, or `pnpm-lock.yaml`; no secrets or real URLs; root `.env.example` unchanged.
+- **Next gate:** verify R-022 live in M003.2 against the seeded `platform_admin`/listener accounts (admin loads `/admin`; non-admin sees access denied/403); M003.2 live deployment remains separately gated.
 
 ## 5. Open Risks and Follow-Ups
 
@@ -358,7 +379,7 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
 | R-019 | M002.1 added an optional `videoId` field to the playback protocol so hosts can select YouTube videos; server support is additive and validated, but video selection remains ephemeral with in-memory room state and older clients would ignore the field. | Low | Persistence milestone or protocol versioning when long-lived rooms are added. | Open — accepted for M002.1; ADR-002 persists validated `current_video_id` in saved rooms when M001.4b+ integrates storage |
 | R-020 | Repo-owned Go migrator replaces Supabase CLI migration history; Supabase Free backup/PITR availability is not assumed, so destructive migrations depend on verified logical exports and operator discipline. | Medium | ADR-002; verify backups/restore during M001.4b and before any destructive production migration. | Open — accepted with documented backup/export and expand–migrate–contract policy |
 | R-021 | Audit immutability on Supabase Free relies on grants, RLS, and triggers; a table owner/superuser can still disable triggers and no WORM storage is assumed. Audit retention/export and optional external digest are not yet approved. | Medium | ADR-003; Product Owner retention/export decision before admin features ship. | Open — accepted residual risk pending sign-off |
-| R-022 | Web BFF `/api/auth/session` reads camelCase `platformRole`/`displayName` from snake_case PostgREST profile rows (`apps/web/lib/supabase/rest.ts`), so the `/admin` UI gate may deny a real database `platform_admin` even though Go `/api/admin/*` RBAC resolves the DB role correctly. | High (pre-live) | Confirm in M003.2 live smoke test; fix requires a separately approved application change touching `apps/web/lib/` (out of scope for M003.1). | Open — recorded in M003.1 deployment prep |
+| R-022 | Web BFF `/api/auth/session` read camelCase `platformRole`/`displayName` from snake_case PostgREST profile rows (`apps/web/lib/supabase/rest.ts`), so the `/admin` UI gate could deny a real database `platform_admin` even though Go `/api/admin/*` RBAC resolves the DB role correctly. | High (pre-live) | Verify in M003.2 live smoke test (seeded `platform_admin` loads `/admin`; non-admin denied). | **Resolved in code — M003.1a**: `getProfile` maps `platform_role`/`display_name`/`status` to camelCase; regression tests added in `lib/supabase/rest.test.ts`; live Supabase verification pending M003.2 |
 
 ## 6. Verification Commands
 
@@ -473,6 +494,19 @@ git add .github/workflows/ci.yml apps/server/Dockerfile apps/server/.dockerignor
 git diff --cached --name-only
 git diff --cached --check
 # Staged secret scan over added lines must report 0 credential-like matches.
+```
+
+Run from `C:\dev\marove\apps\web` for M003.1a R-022 remediation (branch `fix/r-022-profile-mapping`):
+
+```powershell
+pnpm test
+pnpm lint
+pnpm exec tsc --noEmit
+pnpm build
+pnpm audit --audit-level moderate
+# From the repository root: staged hygiene/secret scan and main push verification.
+git diff --cached --check
+git push origin main
 ```
 
 Run from `C:\dev\marove` for the M002.1 live two-terminal check (temporary `apps/web/.env.local` is git-ignored; remove after testing):

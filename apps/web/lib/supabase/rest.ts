@@ -10,6 +10,13 @@ export interface SupabaseProfile {
   status?: string;
 }
 
+/** Raw PostgREST row shape for `public.profiles` (snake_case columns). */
+interface SupabaseProfileRow {
+  platform_role?: string | null;
+  display_name?: string | null;
+  status?: string | null;
+}
+
 /**
  * Base URL of the Supabase project, without trailing slash.
  * NEXT_PUBLIC_SUPABASE_URL is client-visible by design and is not a secret.
@@ -216,15 +223,15 @@ export async function getProfile({
     if (!response.ok) {
       return { error: `supabase_profile_failed:${response.status}` };
     }
-    const payload = (await response.json()) as SupabaseProfile[];
+    const payload = (await response.json()) as SupabaseProfileRow[];
     const row = payload?.[0];
     if (!row) {
       return { error: "supabase_profile_failed:no_row" };
     }
     return {
-      platformRole: row.platformRole,
-      displayName: row.displayName,
-      status: row.status,
+      platformRole: row.platform_role ?? undefined,
+      displayName: row.display_name ?? undefined,
+      status: row.status ?? undefined,
     };
   } catch (error) {
     return {
