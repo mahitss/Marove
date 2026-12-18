@@ -652,10 +652,12 @@ func TestConcurrentJoinReceivesConsistentRoomState(t *testing.T) {
 	}
 }
 
-func TestDisconnectDeletesEmptyRoom(t *testing.T) {
-	env := newTestHubEnv(t)
+func TestDisconnectRetainsEmptyRoomDuringGracePeriod(t *testing.T) {
+	// Short grace period so the test stays fast while still exercising the
+	// deferred-eviction path.
+	env := newTestHubEnv(t, WithRoomEvictGrace(100*time.Millisecond))
 	client := dialHubClient(t, env)
-	const roomID = "room-clean"
+	const roomID = "room-grace"
 
 	state := joinRoom(t, client.conn, roomID)
 	if state.Revision != 1 || state.HostID != client.id {
@@ -666,15 +668,26 @@ func TestDisconnectDeletesEmptyRoom(t *testing.T) {
 	}
 
 	closeClientGracefully(t, client)
-	waitForCounts(t, env.hub, 0, 0)
 
+	// The room must be retained immediately after the last member disconnects;
+	// it is not evicted until the grace period elapses.
 	exists, _, _, _ := roomSnapshot(env.hub, roomID)
-	if exists {
-		t.Fatalf("room %q still exists after its only member disconnected", roomID)
+	if !exists {
+		t.Fatalf("room %q was evicted immediately on disconnect, want retention during grace period", roomID)
+	}
+	if clients, rooms := hubCounts(env.hub); clients != 0 || rooms != 1 {
+		t.Fatalf("hub counts clients=%d rooms=%d, want 0 and 1 (room retained)", clients, rooms)
 	}
 
-	// Rejoining the same ID creates a fresh room with revision 1, proving the
-	// old room was deleted rather than retained.
+	// After the grace period elapses, the empty room is evicted.
+	waitForCounts(t, env.hub, 0, 0)
+
+	exists, _, _, _ = roomSnapshot(env.hub, roomID)
+	if exists {
+		t.Fatalf("room %q still exists after grace period elapsed", roomID)
+	}
+
+	// Rejoining the same ID after eviction creates a fresh room with revision 1.
 	replacement := dialHubClient(t, env)
 	recreated := joinRoom(t, replacement.conn, roomID)
 	if recreated.Revision != 1 || recreated.HostID != replacement.id {
@@ -691,8 +704,97 @@ func TestDisconnectDeletesEmptyRoom(t *testing.T) {
 	waitForCounts(t, env.hub, 0, 0)
 }
 
+// TestReconnectPreservesRoomState reproduces the browser-refresh scenario: the
+// last client disconnects (room retained during grace period), a new client
+// joins the same room before eviction, and the existing playback (current song)
+// and queue are preserved instead of being reset to empty.
+func TestReconnectPreservesRoomState(t *testing.T) {
+	ticketStore := auth.NewTicketStore()
+	// Longer grace period so the reconnect clearly happens within the window.
+	env := newTestHubEnv(t, WithTicketStore(ticketStore), WithRoomEvictGrace(5*time.Second))
+	const roomID = "room-rehydrate"
+	const videoID = "dQw4w9WgXcQ"
+	const queueVideoID = "oHg5SJYRHA0"
+
+	// Host joins, authenticates, loads a video, and queues a second item.
+	host := dialHubClient(t, env)
+	hostTicket, _, err := ticketStore.Mint("host-user", "host-user", "https://app.example.com")
+	if err != nil {
+		t.Fatalf("mint host ticket: %v", err)
+	}
+	joinRoom(t, host.conn, roomID)
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":   TypeAuthExchange,
+		"ticket": hostTicket,
+	})
+	var ready SessionReadyMessage
+	if msgType := readHubMessage(t, host.conn, &ready); msgType != TypeSessionReady || !ready.Authenticated {
+		t.Fatalf("host auth response type = %q, authenticated=%v", msgType, ready.Authenticated)
+	}
+
+	// Host loads the current song.
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":     TypePlaybackControl,
+		"action":   ActionPlay,
+		"position": 0,
+		"videoId":  videoID,
+	})
+	for _, recipient := range []*hubClient{host} {
+		var sync PlaybackSyncMessage
+		if msgType := readHubMessage(t, recipient.conn, &sync); msgType != TypePlaybackSync || sync.VideoID != videoID {
+			t.Fatalf("expected playback:sync with videoId %q, got type=%q videoId=%q", videoID, msgType, sync.VideoID)
+		}
+	}
+
+	// Host queues a second item.
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":    TypeQueueAdd,
+		"videoId": queueVideoID,
+	})
+	var queueState QueueStateMessage
+	if msgType := readHubMessage(t, host.conn, &queueState); msgType != TypeQueueState {
+		t.Fatalf("expected queue:state after add, got %q", msgType)
+	}
+	if len(queueState.Items) != 1 || queueState.Items[0].VideoID != queueVideoID {
+		t.Fatalf("queue items = %+v, want one item with videoId %q", queueState.Items, queueVideoID)
+	}
+
+	// Simulate a browser refresh: the host disconnects. The room is retained
+	// (last member, within grace period).
+	closeClientGracefully(t, host)
+	exists, _, _, _ := roomSnapshot(env.hub, roomID)
+	if !exists {
+		t.Fatalf("room %q was evicted immediately on disconnect, want retention during grace period", roomID)
+	}
+
+	// A new client joins the same room before the grace period elapses.
+	replacement := dialHubClient(t, env)
+	rehydrated := joinRoom(t, replacement.conn, roomID)
+	if rehydrated.HostID != replacement.id {
+		t.Fatalf("rehydrated hostId = %q, want rejoining client %q", rehydrated.HostID, replacement.id)
+	}
+	if rehydrated.Playback.VideoID != videoID {
+		t.Fatalf("rehydrated playback videoId = %q, want %q (current song preserved)", rehydrated.Playback.VideoID, videoID)
+	}
+	if rehydrated.Playback.Action != ActionPlay {
+		t.Fatalf("rehydrated playback action = %q, want %q", rehydrated.Playback.Action, ActionPlay)
+	}
+
+	// The queue state should also be delivered with the queued item preserved.
+	var rehydratedQueue QueueStateMessage
+	if msgType := readHubMessage(t, replacement.conn, &rehydratedQueue); msgType != TypeQueueState {
+		t.Fatalf("expected queue:state on rejoin, got %q", msgType)
+	}
+	if len(rehydratedQueue.Items) != 1 || rehydratedQueue.Items[0].VideoID != queueVideoID {
+		t.Fatalf("rehydrated queue items = %+v, want one item with videoId %q (queue preserved)", rehydratedQueue.Items, queueVideoID)
+	}
+
+	closeClientGracefully(t, replacement)
+	waitForCounts(t, env.hub, 0, 0)
+}
+
 func TestHostDisconnectPromotesRemainingMember(t *testing.T) {
-	env := newTestHubEnv(t, WithClock(fixedTestClock()))
+	env := newTestHubEnv(t, WithRoomEvictGrace(100*time.Millisecond))
 	host := dialHubClient(t, env)
 	listener := dialHubClient(t, env)
 	const roomID = "room-promote"
@@ -735,7 +837,7 @@ func TestHostDisconnectPromotesRemainingMember(t *testing.T) {
 }
 
 func TestOversizedMessageClosedAndCleanedUp(t *testing.T) {
-	env := newTestHubEnv(t)
+	env := newTestHubEnv(t, WithRoomEvictGrace(100*time.Millisecond))
 	client := dialHubClient(t, env)
 	const roomID = "room-oversize"
 	joinRoom(t, client.conn, roomID)
@@ -759,7 +861,7 @@ func TestOversizedMessageClosedAndCleanedUp(t *testing.T) {
 }
 
 func TestCloseAllDisconnectsClientsAndCleansRooms(t *testing.T) {
-	env := newTestHubEnv(t)
+	env := newTestHubEnv(t, WithRoomEvictGrace(100*time.Millisecond))
 	host := dialHubClient(t, env)
 	listener := dialHubClient(t, env)
 	const roomID = "room-shutdown"
