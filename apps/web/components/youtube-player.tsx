@@ -232,6 +232,9 @@ export function YouTubePlayer({
   const applyTimerRef = useRef<number | null>(null);
   const activationTimerRef = useRef<number | null>(null);
   const cuePendingRef = useRef(false);
+  const lastAppliedPlaybackRef = useRef<PlaybackState | null>(null);
+  const lastSeekAtRef = useRef(0);
+  const seekCooldownMs = 1000;
 
   const [viewState, setViewState] = useState<"loading" | "ready" | "error">("loading");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -281,6 +284,19 @@ export function YouTubePlayer({
         return;
       }
 
+      // Skip re-applying an identical playback snapshot so repeated
+      // playback:sync broadcasts or React re-renders do not re-seek /
+      // re-play the video and cause a restart loop.
+      if (
+        lastAppliedPlaybackRef.current &&
+        nextPlayback.action === lastAppliedPlaybackRef.current.action &&
+        nextPlayback.position === lastAppliedPlaybackRef.current.position &&
+        nextPlayback.startAtServerTs === lastAppliedPlaybackRef.current.startAtServerTs &&
+        nextPlayback.videoId === lastAppliedPlaybackRef.current.videoId
+      ) {
+        return;
+      }
+
       const targetVideoId = videoIdRef.current;
       if (!targetVideoId || !isValidYouTubeVideoId(targetVideoId)) {
         if (loadedVideoIdRef.current !== null) {
@@ -318,6 +334,8 @@ export function YouTubePlayer({
         }, CUE_FALLBACK_DELAY_MS);
         return;
       }
+
+      lastAppliedPlaybackRef.current = nextPlayback;
 
       const localNow = Date.now();
       const startLocal = serverTimeToLocal(
@@ -589,7 +607,20 @@ export function YouTubePlayer({
         state === YT_STATE.PLAYING,
       );
       const current = safeGetCurrentTime(player);
+      // Do not correct drift while the player is buffering or restarting;
+      // getCurrentTime() is unreliable (often 0) and would cause seek loops.
+      if (
+        state === YT_STATE.PLAYING &&
+        (playerRef.current?.getPlayerState?.() ?? 0) === YT_STATE.BUFFERING
+      ) {
+        return;
+      }
       if (hasExcessiveDrift(current, expected)) {
+        const now = Date.now();
+        if (now - lastSeekAtRef.current < seekCooldownMs) {
+          return;
+        }
+        lastSeekAtRef.current = now;
         try {
           player.seekTo(expected, true);
           if (state === YT_STATE.PLAYING) {
