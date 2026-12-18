@@ -397,10 +397,15 @@ export function YouTubePlayer({
           if (!activePlayer) {
             return;
           }
+          const current = safeGetCurrentTime(activePlayer);
           clearActivationTimer();
           setNeedsActivation(false);
           try {
             activePlayer.pauseVideo();
+          } catch {
+            // Ignore transient player errors.
+          }
+          try {
             activePlayer.seekTo(Math.max(0, nextPlayback.position), true);
           } catch {
             // Ignore transient player errors.
@@ -416,6 +421,7 @@ export function YouTubePlayer({
           return;
         }
         const state = playerStateRef.current;
+        const current = safeGetCurrentTime(activePlayer);
         const wasPlaying =
           state === YT_STATE.PLAYING || state === YT_STATE.BUFFERING;
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
@@ -426,11 +432,13 @@ export function YouTubePlayer({
         );
         try {
           activePlayer.seekTo(expected, true);
-          if (wasPlaying) {
-            activePlayer.playVideo();
-          }
         } catch {
           // Ignore transient player errors.
+        }
+        if (wasPlaying) {
+          try {
+            activePlayer.playVideo();
+          } catch {}
         }
       });
     },
@@ -525,12 +533,13 @@ export function YouTubePlayer({
               if (cancelled) {
                 return;
               }
-              playerStateRef.current = event.data;
-              if (event.data === YT_STATE.PLAYING) {
+              const newState = event.data;
+              playerStateRef.current = newState;
+              if (newState === YT_STATE.PLAYING) {
                 clearActivationTimer();
                 setNeedsActivation(false);
               }
-              if (event.data === YT_STATE.CUED && cuePendingRef.current) {
+              if (newState === YT_STATE.CUED && cuePendingRef.current) {
                 cuePendingRef.current = false;
                 applyPlayback(playbackRef.current);
               }
@@ -598,6 +607,12 @@ export function YouTubePlayer({
       }
       const state = playerStateRef.current;
       if (state !== YT_STATE.PLAYING && state !== YT_STATE.PAUSED) {
+        return;
+      }
+      // Only correct drift while actively playing. When paused (e.g. someone
+      // clicked Play inside the YouTube iframe instead of the playback
+      // controls), do not repeatedly snap currentTime back to 0 on every tick.
+      if (currentPlayback.action !== "play") {
         return;
       }
       const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
