@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useEffect, useState, type FormEvent } from "react";
 import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
+import { ThemeToggle } from "@/components/theme-toggle";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
@@ -22,6 +23,7 @@ import {
   type RoomConnectionStatus,
 } from "@/lib/use-sync-room";
 import { extractYouTubeVideoId, isValidYouTubeVideoId } from "@/lib/youtube";
+import { getStoredAudio, setStoredAudio } from "@/lib/audio";
 
 const DRIFT_TOLERANCE_MS = Math.round(DRIFT_THRESHOLD_SECONDS * 1000);
 
@@ -115,6 +117,15 @@ export function RoomClient({ code }: { code: string }) {
   const [activeTab, setActiveTab] = useState<"queue" | "listeners">("queue");
   const [queueInput, setQueueInput] = useState("");
   const [queueInputError, setQueueInputError] = useState<string | null>(null);
+
+  // Local per-user audio state, persisted to localStorage.
+  const storedAudio = getStoredAudio();
+  const [volume, setVolume] = useState(storedAudio.volume);
+  const [muted, setMuted] = useState(storedAudio.muted);
+
+  useEffect(() => {
+    setStoredAudio({ volume, muted });
+  }, [volume, muted]);
 
   if (!validCode) {
     return (
@@ -337,6 +348,15 @@ export function RoomClient({ code }: { code: string }) {
     sendQueueSkip();
   }
 
+  // Auto-advance to the next queued track when the current video ends.
+  // Only the host with a non-empty queue triggers the skip.
+  function handleVideoEnded() {
+    if (!isHost || queueItems.length === 0) {
+      return;
+    }
+    handleQueueSkip();
+  }
+
   const connectionStatusLine = connectionLabel(
     snapshot.status,
     snapshot.reconnectAttempt,
@@ -365,6 +385,7 @@ export function RoomClient({ code }: { code: string }) {
           >
             {normalizedCode}
           </span>
+          <ThemeToggle />
           <Link
             href="/"
             className="rounded-md text-xs font-medium text-neutral-600 underline decoration-neutral-300 underline-offset-4 transition-colors hover:text-neutral-950 hover:decoration-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950"
@@ -442,6 +463,9 @@ export function RoomClient({ code }: { code: string }) {
                 videoId={videoId}
                 playback={playback}
                 clockOffsetMs={snapshot.calibration?.offsetMs ?? 0}
+                volume={volume}
+                muted={muted}
+                onEnded={handleVideoEnded}
               />
             </div>
 
@@ -502,6 +526,43 @@ export function RoomClient({ code }: { code: string }) {
                 >
                   Pause
                 </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setMuted((prev) => !prev)}
+                  disabled={transportDisabledReason !== null}
+                  title={muted ? "Unmute" : "Mute"}
+                  className="h-10 rounded-lg border-neutral-300 px-3 text-sm font-semibold"
+                >
+                  {muted ? "Unmute" : "Mute"}
+                </Button>
+                <label
+                  htmlFor="volume-slider"
+                  className="hidden sm:block text-xs font-medium uppercase tracking-[0.14em] text-neutral-500"
+                >
+                  Volume
+                </label>
+                <input
+                  id="volume-slider"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={volume}
+                  onChange={(event) => {
+                    setVolume(Number(event.target.value));
+                  }}
+                  disabled={transportDisabledReason !== null}
+                  className="w-24 h-2 bg-neutral-200 rounded-lg appearance-none cursor-pointer accent-neutral-950 dark:bg-neutral-700 dark:accent-white disabled:cursor-not-allowed disabled:opacity-50"
+                />
+                <span
+                  className="text-xs font-mono text-neutral-500 dark:text-neutral-400"
+                >
+                  {volume}%
+                </span>
               </div>
 
               <form

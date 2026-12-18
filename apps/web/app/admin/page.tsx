@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 type Session = {
   authenticated: boolean;
@@ -631,6 +632,7 @@ function AdminShell({ title, children }: { title: string; children: React.ReactN
             Marove
           </span>
         </Link>
+        <ThemeToggle />
         <span className="text-xs font-medium uppercase tracking-[0.18em] text-neutral-500">
           {title}
         </span>

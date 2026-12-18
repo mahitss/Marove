@@ -15,6 +15,7 @@ import {
   type PlaybackState,
 } from "@/lib/playback";
 import { localTimeToServer, serverTimeToLocal } from "@/lib/ntp";
+import { clampVolume, getStoredAudio, setStoredAudio } from "@/lib/audio";
 import { isValidYouTubeVideoId } from "@/lib/youtube";
 
 const YOUTUBE_API_URL = "https://www.youtube.com/iframe_api";
@@ -41,6 +42,11 @@ type YouTubePlayerLike = {
   cueVideoById(options: { videoId: string; startSeconds?: number }): void;
   getCurrentTime(): number;
   getPlayerState(): number;
+  setVolume(volume: number): void;
+  mute(): void;
+  unMute(): void;
+  getVolume(): number;
+  isMuted(): boolean;
   destroy(): void;
 };
 
@@ -193,8 +199,18 @@ function safeGetCurrentTime(player: YouTubePlayerLike): number {
 export type YouTubePlayerHandle = {
   /** Current local player time in seconds, or 0 before the player is ready. */
   getCurrentTime(): number;
+  /** Current local volume level (0-100). */
+  getVolume(): number;
+  /** Whether the local player is muted. */
+  isMuted(): boolean;
   /** Retries playback inside a user gesture when autoplay was blocked. */
   resumePlayback(): void;
+  /** Sets the local volume level (0-100). */
+  setVolume(volume: number): void;
+  /** Mutes the local player. */
+  mute(): void;
+  /** Unmutes the local player. */
+  unMute(): void;
 };
 
 type YouTubePlayerProps = {
@@ -205,6 +221,12 @@ type YouTubePlayerProps = {
   playback: PlaybackState | null;
   /** serverTime - localTime in milliseconds from NTP calibration. */
   clockOffsetMs: number;
+  /** Local volume level 0-100 (default 100). Not broadcast over WebSocket. */
+  volume?: number;
+  /** Whether the local player is muted (default false). Not broadcast over WebSocket. */
+  muted?: boolean;
+  /** Fired once when the video reaches its end (ENDED state). */
+  onEnded?: () => void;
 };
 
 /**
@@ -219,6 +241,9 @@ export function YouTubePlayer({
   videoId,
   playback,
   clockOffsetMs,
+  volume,
+  muted,
+  onEnded,
 }: YouTubePlayerProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YouTubePlayerLike | null>(null);
@@ -235,6 +260,27 @@ export function YouTubePlayer({
   const lastAppliedPlaybackRef = useRef<PlaybackState | null>(null);
   const lastSeekAtRef = useRef(0);
   const seekCooldownMs = 1000;
+
+  // Local audio state (per-user, never broadcast over WebSocket).
+  // Falls back to persisted localStorage values when props are not provided.
+  const storedAudio = getStoredAudio();
+  const volumeLevel = volume !== undefined ? volume : storedAudio.volume;
+  const isMuted = muted !== undefined ? muted : storedAudio.muted;
+
+  const lastAppliedVolumeRef = useRef<number | null>(null);
+  const lastAppliedMutedRef = useRef<boolean | null>(null);
+  // Ensures onEnded fires at most once per video play session.
+  const endedFiredRef = useRef(false);
+  // Refs keep the latest callback/values for the player-load effect,
+  // which cannot list them as dependencies without re-mounting the player.
+  const volumeLevelRef = useRef(volumeLevel);
+  const isMutedRef = useRef(isMuted);
+  const onEndedRef = useRef(onEnded);
+  useEffect(() => {
+    volumeLevelRef.current = volumeLevel;
+    isMutedRef.current = isMuted;
+    onEndedRef.current = onEnded;
+  }, [volumeLevel, isMuted, onEnded]);
 
   const [viewState, setViewState] = useState<"loading" | "ready" | "error">("loading");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -457,6 +503,43 @@ export function YouTubePlayer({
     videoIdRef.current = normalizedVideoId;
   }, [normalizedVideoId]);
 
+  // Apply local volume/mute to the YouTube player whenever they change.
+  // Guarded by playerReadyRef so no API calls happen before initialization.
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!player || !playerReadyRef.current) {
+      return;
+    }
+    const vol = volumeLevel;
+    const mut = isMuted;
+    if (lastAppliedVolumeRef.current !== vol) {
+      lastAppliedVolumeRef.current = vol;
+      try {
+        player.setVolume(vol);
+      } catch {
+        // Ignore transient player errors; retried on next change.
+      }
+    }
+    if (lastAppliedMutedRef.current !== mut) {
+      lastAppliedMutedRef.current = mut;
+      if (mut) {
+        try {
+          player.mute();
+        } catch {
+          // Ignore transient player errors.
+        }
+      } else {
+        try {
+          player.unMute();
+        } catch {
+          // Ignore transient player errors.
+        }
+      }
+    }
+    // Persist per-user audio state (never broadcast over WebSocket).
+    setStoredAudio({ volume: vol, muted: mut });
+  }, [volumeLevel, isMuted]);
+
   useEffect(() => {
     const nextPlayback: PlaybackState | null =
       playbackAction === null ||
@@ -526,6 +609,25 @@ export function YouTubePlayer({
               playerReadyRef.current = true;
               setViewState("ready");
               applyPlayback(playbackRef.current);
+              // Apply initial local volume/mute once the player is ready.
+              try {
+                player.setVolume(volumeLevelRef.current);
+              } catch {
+                // Ignore transient player errors; the effect retries.
+              }
+              if (isMutedRef.current) {
+                try {
+                  player.mute();
+                } catch {
+                  // Ignore transient player errors.
+                }
+              } else {
+                try {
+                  player.unMute();
+                } catch {
+                  // Ignore transient player errors.
+                }
+              }
             },
             onStateChange: (event) => {
               if (cancelled) {
@@ -536,10 +638,16 @@ export function YouTubePlayer({
               if (newState === YT_STATE.PLAYING) {
                 clearActivationTimer();
                 setNeedsActivation(false);
+                // Allow onEnded to fire again for the next play session.
+                endedFiredRef.current = false;
               }
               if (newState === YT_STATE.CUED && cuePendingRef.current) {
                 cuePendingRef.current = false;
                 applyPlayback(playbackRef.current);
+              }
+              if (newState === YT_STATE.ENDED && !endedFiredRef.current) {
+                endedFiredRef.current = true;
+                onEndedRef.current?.();
               }
             },
             onError: (event) => {
@@ -667,9 +775,43 @@ export function YouTubePlayer({
     () => ({
       getCurrentTime: () =>
         playerRef.current ? safeGetCurrentTime(playerRef.current) : 0,
+      getVolume: () =>
+        playerRef.current ? playerRef.current.getVolume() : volumeLevel,
+      isMuted: () =>
+        playerRef.current ? playerRef.current.isMuted() : isMuted,
       resumePlayback,
+      setVolume: (nextVolume: number) => {
+        const player = playerRef.current;
+        if (player) {
+          try {
+            player.setVolume(clampVolume(nextVolume));
+          } catch {
+            // Ignore transient player errors.
+          }
+        }
+      },
+      mute: () => {
+        const player = playerRef.current;
+        if (player) {
+          try {
+            player.mute();
+          } catch {
+            // Ignore transient player errors.
+          }
+        }
+      },
+      unMute: () => {
+        const player = playerRef.current;
+        if (player) {
+          try {
+            player.unMute();
+          } catch {
+            // Ignore transient player errors.
+          }
+        }
+      },
     }),
-    [resumePlayback],
+    [resumePlayback, volumeLevel, isMuted],
   );
 
   return (
