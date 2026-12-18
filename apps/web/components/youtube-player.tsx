@@ -397,7 +397,6 @@ export function YouTubePlayer({
           if (!activePlayer) {
             return;
           }
-          const current = safeGetCurrentTime(activePlayer);
           clearActivationTimer();
           setNeedsActivation(false);
           try {
@@ -421,7 +420,6 @@ export function YouTubePlayer({
           return;
         }
         const state = playerStateRef.current;
-        const current = safeGetCurrentTime(activePlayer);
         const wasPlaying =
           state === YT_STATE.PLAYING || state === YT_STATE.BUFFERING;
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
