@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
 
@@ -48,6 +49,34 @@ func TestLoadMigrationsOrderingAndParsing(t *testing.T) {
 	sum := sha256.Sum256([]byte("-- first migration\n"))
 	if migrations[0].checksum != hex.EncodeToString(sum[:]) {
 		t.Fatalf("checksum mismatch for first migration")
+	}
+}
+
+func TestParsedMigrationVersionsMatchLedgerConstraint(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{
+		"20261217000100_initial_schema.sql",
+		"20261217000200_rls_and_audit_immutability.sql",
+	}
+	for _, name := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("-- migration\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	oldDir := migrationsDir
+	migrationsDir = dir
+	defer func() { migrationsDir = oldDir }()
+
+	migrations, err := loadMigrations()
+	if err != nil {
+		t.Fatalf("loadMigrations = %v, want success", err)
+	}
+	versionPattern := regexp.MustCompile(`^[0-9]{14}$`)
+	for _, m := range migrations {
+		if !versionPattern.MatchString(m.version) {
+			t.Errorf("parsed version %q does not match ledger CHECK constraint %q", m.version, versionPattern.String())
+		}
 	}
 }
 

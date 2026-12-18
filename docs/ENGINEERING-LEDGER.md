@@ -1,10 +1,10 @@
 # MAROVE — Engineering Ledger
 
 - **Purpose:** Single source of truth for milestone status, approved decisions, toolchain baseline, open risks, and verification evidence.
-- **Last updated:** 2026-12-18 (M003.1 + M003.1a + M003.1b + M003.1c)
+- **Last updated:** 2026-12-18 (M003.1 + M003.1a + M003.1b + M003.1c + M003.2b)
 - **Related documents:** [PRD](PRD.md), [ADR-001](ADR-001-stack.md), [ADR-002](ADR-002-database-and-migrations.md), [ADR-003](ADR-003-auth-rbac-and-admin-audit.md), [Threat Model](THREAT-MODEL.md)
 
-> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (`6039f29…`, initial R-022 mapping), M003.1b (strict R-022 fail-closed remediation), and M003.1c (`e452e4d…`, CI route-type generation fix) commit SHAs are recorded in their completion reports.
+> Note: A commit cannot contain its own SHA. The M001.1 commit/push evidence was recorded in the M001.1 completion report; its approval SHA is recorded below. The M001.2 (`1228ae7…`), M001.3 (`9377f12…`), M001.4a (`cb0c2b1`), M001.4b (`bdca8f9` + ledger `a920fd6`), M002.1 (`94c7fa5…`), M002.2 (`971c540` + ledger `4fcee66`), M002.3 (`510ce2f…`), and M002.4 (`025c7ab…`) commit SHAs are recorded below after approval/merge. The M003.1 (`432ba14…`) commit SHA is recorded in the M003.1 completion report; the M003.1a (`6039f29…`, initial R-022 mapping), M003.1b (`e074c35…`, strict R-022 fail-closed remediation, merged/pushed), and M003.1c (`e452e4d…`, CI route-type generation fix) commit SHAs are recorded in their completion reports. M003.2b (`fix/m003-2b-migrator-version-check`) is recorded in the M003.2b completion report.
 
 ## 1. Current Repository State
 
@@ -12,13 +12,13 @@
 |---|---|
 | Local workspace | `C:\dev\marove` (relocated outside OneDrive by approved decision) |
 | Original OneDrive directory | `C:\Users\pc\OneDrive\Desktop\Marove` — left untouched and empty |
-| Approved baseline on `main` | M003.1 + M003.1a + M003.1c — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`), initial R-022 mapping fix M003.1a `6039f29`, and CI typegen fix M003.1c `e452e4d`; merged and pushed to `origin/main` |
-| Local `main` | `e452e4df130c8af989f1312d179eff48567e22ff` — matches `origin/main`; M003.1, M003.1a, and M003.1c merged and pushed |
-| Active working branch | `fix/m003-1b-profile-mapping` (created from `main` at `e452e4d`; strict fail-closed R-022 remediation; not merged, not pushed) |
+| Approved baseline on `main` | M003.1 + M003.1a + M003.1c + M003.1b — M003.1 commit `432ba14` (includes M002.3 `510ce2f` and M002.4 `025c7ab`), initial R-022 mapping fix M003.1a `6039f29`, CI typegen fix M003.1c `e452e4d`, and strict fail-closed R-022 fix M003.1b `e074c35`; merged and pushed to `origin/main` |
+| Local `main` | `e074c35667da6caba9cb852f118d25271df6f01c` — matches `origin/main`; M003.1, M003.1a, M003.1c, and M003.1b merged and pushed |
+| Active working branch | `fix/m003-2b-migrator-version-check` (created from `main` at `e074c35`; M003.2b `schema_migrations` version constraint fix; not merged, not pushed) |
 | Remote `origin` | `https://github.com/mahitss/Marove.git` (public) |
-| Remote `main` | `e452e4d` — M003.1, M003.1a, and M003.1c merged (pushed) |
-| Current milestone | M003.1b — R-022 Snake-Case Profile Mapping Remediation (strict fail-closed); implemented on `fix/m003-1b-profile-mapping`, awaiting review |
-| Next gated implementation milestone | M003.1b review/merge/push, then M003.2 — live Supabase/Render/Vercel deployment and two-browser smoke test (explicit approval required) |
+| Remote `main` | `e074c35` — M003.1, M003.1a, M003.1c, and M003.1b merged (pushed) |
+| Current milestone | M003.2b — `schema_migrations_version_check` fix & live migration execution; **BLOCKED** on `20261217000200` SQLSTATE 42P17 (migration 001 applied; 002 pending) |
+| Next gated implementation milestone | Review/merge M003.2b + remediate `20261217000200` audit/RLS migration, then complete remaining M003.2 live Supabase/Render/Vercel deployment and two-browser smoke test |
 | License | Omitted pending separate Product Owner decision |
 
 ## 2. Toolchain Baseline
@@ -387,6 +387,28 @@ Verified during M001.0 discovery on the bootstrap host (2026-12-17); updated whe
   - `pnpm test` → 54/54 passing; `pnpm lint` → 0 errors (same pre-existing `_url` warning); `pnpm build` → exit `0`; `pnpm audit --audit-level moderate` → no known vulnerabilities.
   - `ci.yml` parsed as valid YAML; `git diff --cached --check` → exit `0`; staged secret scan → 0 matches; `main` pushed to `origin/main`; CI re-run triggered.
 - **Known note:** GitHub Actions emits a non-fatal warning that `actions/checkout@v4`, `actions/setup-node@v4`, and `pnpm/action-setup@v4` target Node.js 20 and are forced onto Node.js 24; jobs still execute on the pinned Node `24.11.0`. Upgrading action majors can be handled in a later maintenance gate.
+
+### M003.2b — `schema_migrations` Version Check Fix & Live Migration Execution
+
+- **Status:** **BLOCKED** — migrator constraint fix implemented and locally verified on branch `fix/m003-2b-migrator-version-check`; first live migration applied, second migration failed and rolled back; branch not merged, not pushed.
+- **Type:** Go migrator ledger constraint fix + unit regression test + live Supabase migration operations + ledger documentation.
+- **Branch:** `fix/m003-2b-migrator-version-check`, created from `main` at `e074c35667da6caba9cb852f118d25271df6f01c`.
+- **Commit SHA:** recorded in the M003.2b completion report (branch commit; not merged, not pushed).
+- **Root cause fixed:** `private.schema_migrations.version` enforced `^[0-9]{14}_[a-z0-9_]+$`, while `applyOne` stores the 14-digit timestamp prefix in `version` and descriptive slug in `name`.
+- **Scope executed:**
+  - `apps/server/cmd/migrate/main.go`: changed migrator-owned ledger CHECK to `version ~ '^[0-9]{14}$'`.
+  - `db/migrations/20261217000100_initial_schema.sql`: changed migration-owned ledger CHECK to `version ~ '^[0-9]{14}$'`; migration still stores 14-digit `version` and descriptive `name` (no parsing/struct changes).
+  - `apps/server/cmd/migrate/migrate_test.go`: added `TestParsedMigrationVersionsMatchLedgerConstraint` asserting parsed migration versions match `^[0-9]{14}$`.
+  - Live DB cleanup: confirmed `.env.migrate` git-ignored; verified `private.schema_migrations` existed with 0 rows and old constraint, then dropped the empty table inside a transaction and confirmed removal. No secrets logged.
+  - `docs/ENGINEERING-LEDGER.md`: recorded M003.2b constraint fix, live migration evidence, and blocker.
+- **Local verification:** `gofmt -l .` → 0 unformatted files; `go vet ./...` → exit `0`; `go test -count=1 ./cmd/migrate/...` → `ok github.com/mahitss/Marove/apps/server/cmd/migrate` exit `0`; `git diff --cached --check` → exit `0`; staged secret scan → 0 matches.
+- **Live migration result (redacted, direct IPv6 connection on port 5432):**
+  - `migrate.exe status` before `up` → exit `0`, 2 pending.
+  - `migrate.exe up` (1st run) → applied `20261217000100_initial_schema` (`version=20261217000100`, `name=initial_schema`), then exited `1` on `20261217000200`: `apply 20261217000200: execute migration SQL: ERROR: function private.reject_audit_mutation must return type trigger (SQLSTATE 42P17)`. Migration 002 transaction rolled back (`admin_audit_logs` absent).
+  - `migrate.exe up` (2nd run) and `migrate.exe verify` → not run because the migration failed.
+  - Post-failure state: ledger constraint verified as `CHECK ((version ~ '^[0-9]{14}$'::text))`; 1 applied row (`20261217000100` / `initial_schema`), `public.profiles` present, `public.admin_audit_logs` absent; `migrate.exe status` → exit `0`, 1 applied + 1 pending (`20261217000200_rls_and_audit_immutability`).
+- **Blocker / next gate:** `db/migrations/20261217000200_rls_and_audit_immutability.sql` is not executable as written. `private.reject_audit_mutation()` is declared `RETURNS event_trigger` but attached to row triggers requiring `RETURNS trigger` (SQLSTATE 42P17); the triggers are `AFTER UPDATE`/`AFTER DELETE` constraint triggers rather than ADR-003 §8.3 `BEFORE UPDATE OR DELETE` row trigger + `BEFORE TRUNCATE` statement trigger; and `profiles_update_own_display_name` references `NEW`/`OLD` in RLS `WITH CHECK` and includes `OR TRUE`, requiring reconciliation with ADR-003 §7.2. M003.2b made zero changes to migration 002 pending reviewed remediation.
+- **Not changed:** zero changes to `apps/web/` or `apps/server/internal/`; no secrets or `.env.migrate` committed; `main` was not modified, merged, or pushed.
 
 ## 5. Open Risks and Follow-Ups
 

@@ -131,7 +131,7 @@ func runUp(ctx context.Context, pool *pgxpool.Pool, logger *slog.Logger) error {
 	if _, err := conn.Exec(ctx, `
 		CREATE SCHEMA IF NOT EXISTS private;
 		CREATE TABLE IF NOT EXISTS private.schema_migrations (
-			version text PRIMARY KEY CHECK (version ~ '^[0-9]{14}_[a-z0-9_]+$'),
+			version text PRIMARY KEY CHECK (version ~ '^[0-9]{14}$'),
 			name text NOT NULL,
 			checksum text NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
 			applied_at timestamptz NOT NULL DEFAULT now(),
