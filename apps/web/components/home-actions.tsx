@@ -70,7 +70,6 @@ export function HomeActions() {
       };
     }
 
-    const healthUrl = env.healthUrl;
     const startedAt = performance.now();
     const deadlineAt = startedAt + HEALTH_TIMEOUT_MS;
     const slowTimer = window.setTimeout(() => {
@@ -86,7 +85,9 @@ export function HomeActions() {
     let retryTimer: number | undefined;
 
     function runCheck(attempt: number) {
-      fetch(healthUrl, {
+      // Use the same-origin BFF proxy so privacy/ad blockers never block
+      // direct cross-origin fetches to *.onrender.com/healthz.
+      fetch("/api/sync-health", {
         method: "GET",
         cache: "no-store",
         signal: controller.signal,
@@ -217,9 +218,9 @@ export function HomeActions() {
         ? health.retryAttempt
           ? `The sync server is waking from sleep (cold starts can take 30–60s). Retrying (${health.retryAttempt}/${HEALTH_RETRY_DELAYS_MS.length})…`
           : "The sync server may be waking from sleep (cold starts can take 30–60s)."
-        : "Waiting for GET /healthz to respond."
+        : "Checking sync server status."
       : health.status === "reachable"
-        ? 'GET /healthz returned {"status":"ok"}.'
+        ? 'Sync server responded {"status":"ok"}.'
         : health.status === "unreachable"
           ? `${health.detail} Wait a moment and click Re-check if the server is waking from sleep, and confirm NEXT_PUBLIC_SYNC_URL points at it.`
           : health.detail;
