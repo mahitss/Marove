@@ -48,7 +48,11 @@ export function AuthButton() {
         headers: { Accept: "application/json" },
       });
       if (!response.ok) {
-        setSession(null);
+        // Keep the current displayed session state on transient 5xx/redeploy
+        // errors instead of flickering to "Sign in" or announcing sign-out.
+        if (response.status < 500) {
+          setSession(null);
+        }
         return;
       }
       const data = (await response.json()) as Session;

@@ -9,6 +9,8 @@ import {
 import { sanitizeNextPath } from "@/lib/oauth";
 import { exchangeOAuthCode, isSupabaseConfigured } from "@/lib/supabase/rest";
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
 function redirectToLogin(
   origin: string,
   errorCode: string,
@@ -19,25 +21,28 @@ function redirectToLogin(
   if (nextPath !== "/") {
     loginUrl.searchParams.set("next", nextPath);
   }
-  return NextResponse.redirect(loginUrl);
+  const response = NextResponse.redirect(loginUrl, {
+    headers: NO_STORE_HEADERS,
+  });
+  clearOAuthPkceCookie((name, value, options) =>
+    response.cookies.set(name, value, options),
+  );
+  return response;
 }
 
 /**
  * Handles the Supabase Auth OAuth PKCE callback (`GET /auth/callback?code=...`).
  *
  * Exchanges the authorization code with the HttpOnly-stored PKCE verifier,
- * establishes the HttpOnly `marove_session` cookie (never exposing raw tokens
- * to browser JavaScript), clears the temporary PKCE cookie, and redirects to
- * the sanitized `next` path (default `/`).
+ * establishes a persistent HttpOnly `marove_session` cookie directly on the
+ * redirect response, clears the temporary PKCE cookie, and redirects to the
+ * sanitized `next` path (default `/`).
  */
 export async function GET(request: Request): Promise<NextResponse> {
   const requestUrl = new URL(request.url);
   const cookieStore = await cookies();
   const pkceCookie = readOAuthPkceCookie(
     (name) => cookieStore.get(name)?.value,
-  );
-  clearOAuthPkceCookie((name, value, options) =>
-    cookieStore.set(name, value, options),
   );
 
   const nextPath = sanitizeNextPath(
@@ -86,15 +91,21 @@ export async function GET(request: Request): Promise<NextResponse> {
   }
 
   const session = result.session;
+  const response = NextResponse.redirect(
+    new URL(nextPath, requestUrl.origin),
+    { headers: NO_STORE_HEADERS },
+  );
+  clearOAuthPkceCookie((name, value, options) =>
+    response.cookies.set(name, value, options),
+  );
   writeSessionCookie(
-    (name, value, options) => cookieStore.set(name, value, options),
+    (name, value, options) => response.cookies.set(name, value, options),
     {
       accessToken: session.accessToken,
       refreshToken: session.refreshToken,
       expiresAt: Date.now() + session.expiresIn * 1000,
     },
-    session.expiresIn,
   );
 
-  return NextResponse.redirect(new URL(nextPath, requestUrl.origin));
+  return response;
 }

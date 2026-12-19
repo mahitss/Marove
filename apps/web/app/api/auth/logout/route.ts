@@ -4,10 +4,12 @@ import { NextResponse } from "next/server";
 import { clearSessionCookie, readSessionCookie } from "@/lib/cookies";
 import { signOutSupabase } from "@/lib/supabase/rest";
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
 /**
  * Signs out the Supabase session (best effort) and clears the HttpOnly
- * session cookie. Always clears the local cookie even if Supabase is
- * unreachable.
+ * session cookie directly on the returned response. Always clears the local
+ * cookie even if Supabase is unreachable.
  */
 export async function POST(): Promise<NextResponse> {
   const cookieStore = await cookies();
@@ -23,9 +25,13 @@ export async function POST(): Promise<NextResponse> {
     }
   }
 
+  const response = NextResponse.json(
+    { ok: true },
+    { headers: NO_STORE_HEADERS },
+  );
   clearSessionCookie((name, value, options) =>
-    cookieStore.set(name, value, options),
+    response.cookies.set(name, value, options),
   );
 
-  return NextResponse.json({ ok: true });
+  return response;
 }

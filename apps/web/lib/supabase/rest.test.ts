@@ -5,8 +5,10 @@ import {
   buildGoogleOAuthUrl,
   exchangeOAuthCode,
   getProfile,
+  refreshSupabaseSession,
   signInWithPassword,
   signUpWithPassword,
+  verifySupabaseUser,
 } from "./rest.ts";
 
 test("getProfile maps PostgREST snake_case profile columns to camelCase", async (t) => {
@@ -415,4 +417,65 @@ test("exchangeOAuthCode exchanges PKCE code and handles error responses", async 
     codeVerifier: "verifier-456",
   });
   assert.deepEqual(err, { error: "bad_oauth_callback" });
+});
+
+test("verifySupabaseUser marks 5xx and network errors transient and 401 non-transient", async (t) => {
+  withSupabaseEnv(t);
+
+  globalThis.fetch = (async () =>
+    new Response("unavailable", { status: 503 })) as typeof fetch;
+  const outage = await verifySupabaseUser("at");
+  assert.equal("error" in outage && outage.transient, true);
+  assert.equal("error" in outage && outage.status, 503);
+
+  globalThis.fetch = (async () =>
+    new Response("unauthorized", { status: 401 })) as typeof fetch;
+  const unauth = await verifySupabaseUser("at");
+  assert.equal("error" in unauth && unauth.transient, false);
+  assert.equal("error" in unauth && unauth.status, 401);
+
+  globalThis.fetch = (async () => {
+    throw new TypeError("fetch failed");
+  }) as typeof fetch;
+  const netErr = await verifySupabaseUser("at");
+  assert.equal("error" in netErr && netErr.transient, true);
+});
+
+test("refreshSupabaseSession rotates tokens and preserves refreshToken fallback", async (t) => {
+  withSupabaseEnv(t);
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    assert.equal(
+      String(input),
+      "https://project-ref.supabase.co/auth/v1/token?grant_type=refresh_token",
+    );
+    assert.deepEqual(JSON.parse(String(init?.body ?? "{}")), {
+      refresh_token: "old-rt",
+    });
+    return new Response(
+      JSON.stringify({
+        access_token: "new-at",
+        refresh_token: "new-rt",
+        expires_in: 3600,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  const ok = await refreshSupabaseSession("old-rt");
+  assert.deepEqual(ok, {
+    session: {
+      accessToken: "new-at",
+      refreshToken: "new-rt",
+      expiresIn: 3600,
+    },
+  });
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error_code: "invalid_grant" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    })) as typeof fetch;
+  const rejected = await refreshSupabaseSession("old-rt");
+  assert.equal("error" in rejected && rejected.transient, false);
 });

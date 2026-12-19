@@ -1,6 +1,8 @@
 const SESSION_COOKIE_NAME = "marove_session";
 const OAUTH_PKCE_COOKIE_NAME = "marove_oauth_pkce";
 const OAUTH_PKCE_MAX_AGE_SECONDS = 600;
+/** Persistent cookie lifetime (30 days) so the refresh token survives access-token expiry and redeploys. */
+export const SESSION_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
 /**
  * Whether the app is running in a production environment.
@@ -56,17 +58,19 @@ export function readSessionCookie(
 export function writeSessionCookie(
   set: (name: string, value: string, options: Record<string, unknown>) => void,
   payload: SessionCookiePayload,
-  maxAgeSeconds?: number,
+  maxAgeSeconds: number = SESSION_COOKIE_MAX_AGE_SECONDS,
 ): void {
+  const effectiveMaxAge =
+    Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0
+      ? Math.floor(maxAgeSeconds)
+      : SESSION_COOKIE_MAX_AGE_SECONDS;
   const options: Record<string, unknown> = {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
     secure: isProduction(),
+    maxAge: effectiveMaxAge,
   };
-  if (maxAgeSeconds !== undefined && Number.isFinite(maxAgeSeconds)) {
-    options.maxAge = maxAgeSeconds;
-  }
   set(SESSION_COOKIE_NAME, JSON.stringify(payload), options);
 }
 

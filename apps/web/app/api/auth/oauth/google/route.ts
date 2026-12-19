@@ -1,16 +1,17 @@
-import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 import { writeOAuthPkceCookie } from "@/lib/cookies";
 import { createPkcePair, sanitizeNextPath } from "@/lib/oauth";
 import { buildGoogleOAuthUrl, isSupabaseConfigured } from "@/lib/supabase/rest";
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
 /**
  * Initiates Google OAuth sign-in via Supabase Auth with PKCE (S256).
  *
  * Stores the PKCE code verifier and sanitized post-auth `next` path in a
- * short-lived HttpOnly cookie so `redirect_to` stays strictly equal to
- * `${origin}/auth/callback` (matching Supabase Redirect URL allowlists).
+ * short-lived HttpOnly cookie attached directly to the redirect response so
+ * `redirect_to` stays strictly equal to `${origin}/auth/callback`.
  */
 export async function GET(request: Request): Promise<NextResponse> {
   const requestUrl = new URL(request.url);
@@ -22,7 +23,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (nextPath !== "/") {
       loginUrl.searchParams.set("next", nextPath);
     }
-    return NextResponse.redirect(loginUrl);
+    return NextResponse.redirect(loginUrl, { headers: NO_STORE_HEADERS });
   }
 
   const { codeVerifier, codeChallenge } = createPkcePair();
@@ -38,14 +39,16 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (nextPath !== "/") {
       loginUrl.searchParams.set("next", nextPath);
     }
-    return NextResponse.redirect(loginUrl);
+    return NextResponse.redirect(loginUrl, { headers: NO_STORE_HEADERS });
   }
 
-  const cookieStore = await cookies();
+  const response = NextResponse.redirect(authorizeUrl, {
+    headers: NO_STORE_HEADERS,
+  });
   writeOAuthPkceCookie(
-    (name, value, options) => cookieStore.set(name, value, options),
+    (name, value, options) => response.cookies.set(name, value, options),
     { codeVerifier, next: nextPath },
   );
 
-  return NextResponse.redirect(authorizeUrl);
+  return response;
 }

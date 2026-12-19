@@ -101,17 +101,28 @@ function headers(accessToken: string): Record<string, string> {
   return record;
 }
 
+export function isTransientStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+export interface SupabaseAuthError {
+  error: string;
+  status?: number;
+  transient?: boolean;
+}
+
 /**
  * Verifies a Supabase access JWT by calling Supabase's /auth/v1/user.
- * Returns the user record on success, or an error string on failure.
+ * Returns the user record on success, or an error object indicating whether
+ * the failure was transient (network/5xx/429) vs definitive (401/403).
  * The raw token is never logged or returned to the browser.
  */
 export async function verifySupabaseUser(
   accessToken: string,
-): Promise<{ user: SupabaseUser } | { error: string }> {
+): Promise<{ user: SupabaseUser } | SupabaseAuthError> {
   const endpoint = authUserEndpoint();
   if (!endpoint) {
-    return { error: "supabase_not_configured" };
+    return { error: "supabase_not_configured", transient: true };
   }
   try {
     const response = await fetch(endpoint, {
@@ -122,6 +133,8 @@ export async function verifySupabaseUser(
     if (!response.ok) {
       return {
         error: `supabase_user_verification_failed:${response.status}`,
+        status: response.status,
+        transient: isTransientStatus(response.status),
       };
     }
     const user = (await response.json()) as SupabaseUser;
@@ -132,6 +145,91 @@ export async function verifySupabaseUser(
   } catch (error) {
     return {
       error: `supabase_user_verification_failed:${error instanceof Error ? error.message : String(error)}`,
+      transient: true,
+    };
+  }
+}
+
+/**
+ * Refreshes a Supabase Auth session using the stored refresh token via
+ * POST /auth/v1/token?grant_type=refresh_token.
+ * Distinguishes transient errors (network/5xx/429) from revoked/invalid tokens
+ * so transient outages never force a sign-out.
+ */
+export async function refreshSupabaseSession(
+  refreshToken: string,
+): Promise<
+  | { session: SupabaseSessionTokens; user?: SupabaseAuthUserSummary }
+  | SupabaseAuthError
+> {
+  const endpoint = tokenEndpoint();
+  if (!endpoint) {
+    return { error: "supabase_not_configured", transient: true };
+  }
+  if (!refreshToken) {
+    return { error: "missing_refresh_token", transient: false };
+  }
+  try {
+    const response = await fetch(`${endpoint}?grant_type=refresh_token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: supabaseAnonKey() ?? "",
+      },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      cache: "no-store",
+    });
+    const payload = (await response.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user?: { id?: string; email?: string | null };
+      error?: string;
+      error_code?: string;
+      error_description?: string;
+      msg?: string;
+    };
+    const accessToken = payload.access_token;
+    const expiresInRaw = payload.expires_in;
+    if (!response.ok || !accessToken) {
+      return {
+        error:
+          payload.error_code ??
+          payload.error ??
+          payload.msg ??
+          payload.error_description ??
+          `supabase_refresh_failed:${response.status}`,
+        status: response.status,
+        transient: isTransientStatus(response.status),
+      };
+    }
+    const user =
+      payload.user && typeof payload.user.id === "string" && payload.user.id
+        ? {
+            id: payload.user.id,
+            email:
+              typeof payload.user.email === "string" ? payload.user.email : null,
+          }
+        : undefined;
+    return {
+      session: {
+        accessToken,
+        refreshToken:
+          typeof payload.refresh_token === "string" &&
+          payload.refresh_token.length > 0
+            ? payload.refresh_token
+            : refreshToken,
+        expiresIn:
+          typeof expiresInRaw === "number" && Number.isFinite(expiresInRaw)
+            ? expiresInRaw
+            : 3600,
+      },
+      ...(user ? { user } : {}),
+    };
+  } catch (error) {
+    return {
+      error: `supabase_refresh_failed:${error instanceof Error ? error.message : String(error)}`,
+      transient: true,
     };
   }
 }

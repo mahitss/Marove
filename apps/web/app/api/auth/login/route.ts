@@ -1,19 +1,20 @@
-import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 import { writeSessionCookie } from "@/lib/cookies";
 import { isSupabaseConfigured, signInWithPassword } from "@/lib/supabase/rest";
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
 /**
  * Signs in with email + password via Supabase Auth and establishes a
- * server-held HttpOnly session cookie. The access token is never exposed to
- * browser JavaScript.
+ * persistent HttpOnly session cookie directly on the returned response.
+ * The access token is never exposed to browser JavaScript.
  */
 export async function POST(request: Request): Promise<NextResponse> {
   if (!isSupabaseConfigured()) {
     return NextResponse.json(
       { error: "auth_service_not_configured" },
-      { status: 503 },
+      { status: 503, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -21,7 +22,10 @@ export async function POST(request: Request): Promise<NextResponse> {
   try {
     body = (await request.json()) as { email?: unknown; password?: unknown };
   } catch {
-    return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+    return NextResponse.json(
+      { error: "invalid_request" },
+      { status: 400, headers: NO_STORE_HEADERS },
+    );
   }
 
   const email = typeof body.email === "string" ? body.email.trim() : "";
@@ -30,29 +34,34 @@ export async function POST(request: Request): Promise<NextResponse> {
   if (!email || !password) {
     return NextResponse.json(
       { error: "email_and_password_required" },
-      { status: 400 },
+      { status: 400, headers: NO_STORE_HEADERS },
     );
   }
 
   const result = await signInWithPassword(email, password);
   if ("error" in result) {
-    return NextResponse.json({ error: result.error }, { status: 400 });
+    return NextResponse.json(
+      { error: result.error },
+      { status: 400, headers: NO_STORE_HEADERS },
+    );
   }
 
   const session = result.session;
-  const cookieStore = await cookies();
+  const response = NextResponse.json(
+    {
+      ok: true,
+      userId: result.user?.id ?? null,
+    },
+    { headers: NO_STORE_HEADERS },
+  );
   writeSessionCookie(
-    (name, value, options) => cookieStore.set(name, value, options),
+    (name, value, options) => response.cookies.set(name, value, options),
     {
       accessToken: session.accessToken,
       refreshToken: session.refreshToken,
       expiresAt: Date.now() + session.expiresIn * 1000,
     },
-    session.expiresIn,
   );
 
-  return NextResponse.json({
-    ok: true,
-    userId: result.user?.id ?? null,
-  });
+  return response;
 }

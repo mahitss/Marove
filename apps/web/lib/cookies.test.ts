@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  SESSION_COOKIE_MAX_AGE_SECONDS,
   clearOAuthPkceCookie,
   clearSessionCookie,
   isProduction,
@@ -63,13 +64,17 @@ test("writeSessionCookie sets secure based on NODE_ENV", () => {
   assert.equal(isProduction("development"), false);
 });
 
-test("writeSessionCookie omits maxAge when not provided", () => {
+test("writeSessionCookie defaults to persistent 30-day maxAge when not provided", () => {
   const captured: Record<string, unknown>[] = [];
   const set = (_name: string, _value: string, options: Record<string, unknown>) => {
     captured.push(options);
   };
-  writeSessionCookie(set, { accessToken: "at" });
-  assert.equal("maxAge" in captured[0], false);
+  writeSessionCookie(set, { accessToken: "at", refreshToken: "rt" });
+  assert.equal(captured[0].maxAge, SESSION_COOKIE_MAX_AGE_SECONDS);
+  assert.equal(captured[0].maxAge, 60 * 60 * 24 * 30);
+  assert.equal(captured[0].httpOnly, true);
+  assert.equal(captured[0].sameSite, "lax");
+  assert.equal(captured[0].path, "/");
 });
 
 test("clearSessionCookie clears name/value/maxAge", () => {
