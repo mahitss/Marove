@@ -767,11 +767,23 @@ func TestReconnectPreservesRoomState(t *testing.T) {
 		t.Fatalf("room %q was evicted immediately on disconnect, want retention during grace period", roomID)
 	}
 
-	// A new client joins the same room before the grace period elapses.
+	// The original host refreshes and reconnects before the grace period elapses.
 	replacement := dialHubClient(t, env)
+	replacementTicket, _, err := ticketStore.Mint("host-user", "host-user", "https://app.example.com")
+	if err != nil {
+		t.Fatalf("mint replacement ticket: %v", err)
+	}
+	writeHubMessage(t, replacement.conn, map[string]any{
+		"type":   TypeAuthExchange,
+		"ticket": replacementTicket,
+	})
+	var replacementReady SessionReadyMessage
+	if msgType := readHubMessage(t, replacement.conn, &replacementReady); msgType != TypeSessionReady || !replacementReady.Authenticated {
+		t.Fatalf("replacement auth response type = %q, authenticated=%v", msgType, replacementReady.Authenticated)
+	}
 	rehydrated := joinRoom(t, replacement.conn, roomID)
 	if rehydrated.HostID != replacement.id {
-		t.Fatalf("rehydrated hostId = %q, want rejoining client %q", rehydrated.HostID, replacement.id)
+		t.Fatalf("rehydrated hostId = %q, want rejoining host %q", rehydrated.HostID, replacement.id)
 	}
 	if rehydrated.Playback.VideoID != videoID {
 		t.Fatalf("rehydrated playback videoId = %q, want %q (current song preserved)", rehydrated.Playback.VideoID, videoID)
@@ -793,11 +805,36 @@ func TestReconnectPreservesRoomState(t *testing.T) {
 	waitForCounts(t, env.hub, 0, 0)
 }
 
-func TestHostDisconnectPromotesRemainingMember(t *testing.T) {
-	env := newTestHubEnv(t, WithRoomEvictGrace(100*time.Millisecond))
+func authenticateHubClient(t *testing.T, ticketStore *auth.TicketStore, client *hubClient, userID string) {
+	t.Helper()
+	ticket, _, err := ticketStore.Mint(userID, userID, "https://app.example.com")
+	if err != nil {
+		t.Fatalf("mint ticket for %s: %v", userID, err)
+	}
+	writeHubMessage(t, client.conn, map[string]any{
+		"type":   TypeAuthExchange,
+		"ticket": ticket,
+	})
+	var ready SessionReadyMessage
+	if msgType := readHubMessage(t, client.conn, &ready); msgType != TypeSessionReady || !ready.Authenticated {
+		t.Fatalf("auth response for %s: type=%q authenticated=%v", userID, msgType, ready.Authenticated)
+	}
+}
+
+func TestHostDisconnectGraceRestoresOriginalHost(t *testing.T) {
+	ticketStore := auth.NewTicketStore()
+	env := newTestHubEnv(
+		t,
+		WithTicketStore(ticketStore),
+		WithRoomEvictGrace(500*time.Millisecond),
+		WithHostDisconnectGrace(200*time.Millisecond),
+	)
+	const roomID = "room-host-grace"
+
 	host := dialHubClient(t, env)
 	listener := dialHubClient(t, env)
-	const roomID = "room-promote"
+	authenticateHubClient(t, ticketStore, host, "host-user")
+	authenticateHubClient(t, ticketStore, listener, "listener-user")
 
 	joinRoom(t, host.conn, roomID)
 	joinRoom(t, listener.conn, roomID)
@@ -806,32 +843,102 @@ func TestHostDisconnectPromotesRemainingMember(t *testing.T) {
 		t.Fatalf("host broadcast type = %q, want %q", msgType, TypeRoomState)
 	}
 
+	// Host disconnects briefly: host slot MUST remain reserved (no transfer).
+	closeClientGracefully(t, host)
+	var afterDisconnect RoomStateMessage
+	if msgType := readHubMessage(t, listener.conn, &afterDisconnect); msgType != TypeRoomState {
+		t.Fatalf("listener room:state after host disconnect = %q, want %q", msgType, TypeRoomState)
+	}
+	if afterDisconnect.HostID != host.id {
+		t.Fatalf("hostId transferred early to %q, want reserved host %q", afterDisconnect.HostID, host.id)
+	}
+
+	// Original host reconnects with a new socket before grace period expires.
+	reconnected := dialHubClient(t, env)
+	authenticateHubClient(t, ticketStore, reconnected, "host-user")
+	rejoined := joinRoom(t, reconnected.conn, roomID)
+	if rejoined.HostID != reconnected.id {
+		t.Fatalf("rejoined hostId = %q, want restored host %q", rejoined.HostID, reconnected.id)
+	}
+
+	var listenerUpdate RoomStateMessage
+	if msgType := readHubMessage(t, listener.conn, &listenerUpdate); msgType != TypeRoomState {
+		t.Fatalf("listener update after host reconnect = %q, want %q", msgType, TypeRoomState)
+	}
+	if listenerUpdate.HostID != reconnected.id {
+		t.Fatalf("listener saw hostId = %q, want restored host %q", listenerUpdate.HostID, reconnected.id)
+	}
+
+	// Wait past the original grace period and verify host did NOT flap away.
+	time.Sleep(260 * time.Millisecond)
+	exists, _, hostID, members := roomSnapshot(env.hub, roomID)
+	if !exists || hostID != reconnected.id || members != 2 {
+		t.Fatalf("after grace elapsed: exists=%v hostID=%q (want %q) members=%d (want 2)", exists, hostID, reconnected.id, members)
+	}
+
+	closeClientGracefully(t, reconnected)
+	closeClientGracefully(t, listener)
+	waitForCounts(t, env.hub, 0, 0)
+}
+
+func TestHostDisconnectPromotesRemainingMember(t *testing.T) {
+	ticketStore := auth.NewTicketStore()
+	env := newTestHubEnv(
+		t,
+		WithTicketStore(ticketStore),
+		WithRoomEvictGrace(100*time.Millisecond),
+		WithHostDisconnectGrace(100*time.Millisecond),
+	)
+	host := dialHubClient(t, env)
+	guest := dialHubClient(t, env)
+	listener := dialHubClient(t, env)
+	authenticateHubClient(t, ticketStore, host, "host-user")
+	authenticateHubClient(t, ticketStore, listener, "listener-user")
+	const roomID = "room-promote"
+
+	joinRoom(t, host.conn, roomID)
+	joinRoom(t, guest.conn, roomID)
+	joinRoom(t, listener.conn, roomID)
+	var drain RoomStateMessage
+	readHubMessage(t, host.conn, &drain)  // guest join
+	readHubMessage(t, host.conn, &drain)  // listener join
+	readHubMessage(t, guest.conn, &drain) // listener join
+
 	closeClientGracefully(t, host)
 
-	var promoted RoomStateMessage
-	msgType := readHubMessage(t, listener.conn, &promoted)
-	if msgType != TypeRoomState {
+	// Immediate disconnect keeps host reserved while grace timer runs.
+	var reserved RoomStateMessage
+	if msgType := readHubMessage(t, listener.conn, &reserved); msgType != TypeRoomState {
 		t.Fatalf("message after host disconnect type = %q, want %q", msgType, TypeRoomState)
 	}
-	if promoted.Revision != 3 {
-		t.Fatalf("promoted revision = %d, want 3", promoted.Revision)
+	if reserved.HostID != host.id {
+		t.Fatalf("reserved hostId = %q, want original host %q while grace runs", reserved.HostID, host.id)
+	}
+	readHubMessage(t, guest.conn, &drain)
+
+	// After grace period expires, host transfers ONCE to the earliest connected
+	// authenticated member (listener), skipping the unauthenticated guest.
+	var promoted RoomStateMessage
+	if msgType := readHubMessage(t, listener.conn, &promoted); msgType != TypeRoomState {
+		t.Fatalf("message after grace expiry type = %q, want %q", msgType, TypeRoomState)
 	}
 	if promoted.HostID != listener.id {
-		t.Fatalf("promoted hostId = %q, want remaining listener %q", promoted.HostID, listener.id)
+		t.Fatalf("promoted hostId = %q, want authenticated listener %q (not guest %q)", promoted.HostID, listener.id, guest.id)
 	}
-	if !slices.Equal(promoted.Participants, []string{listener.id}) {
-		t.Fatalf("promoted participants = %v, want [%s]", promoted.Participants, listener.id)
+	if !slices.Equal(promoted.Participants, []string{guest.id, listener.id}) {
+		t.Fatalf("promoted participants = %v, want [%s %s]", promoted.Participants, guest.id, listener.id)
 	}
 	if promoted.Playback != (PlaybackState{Action: ActionPause, Position: 0, StartAtServerTs: 0}) {
 		t.Fatalf("promoted playback = %+v, want default paused state", promoted.Playback)
 	}
 
-	waitForCondition(t, 5*time.Second, "host removal with remaining room", func() bool {
+	waitForCondition(t, 5*time.Second, "host transfer after grace expiry", func() bool {
 		clients, rooms := hubCounts(env.hub)
-		exists, revision, hostID, members := roomSnapshot(env.hub, roomID)
-		return clients == 1 && rooms == 1 && exists && revision == 3 && hostID == listener.id && members == 1
+		exists, _, hostID, members := roomSnapshot(env.hub, roomID)
+		return clients == 2 && rooms == 1 && exists && hostID == listener.id && members == 2
 	})
 
+	closeClientGracefully(t, guest)
 	closeClientGracefully(t, listener)
 	waitForCounts(t, env.hub, 0, 0)
 }

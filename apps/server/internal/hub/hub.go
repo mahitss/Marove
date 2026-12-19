@@ -42,6 +42,10 @@ const (
 	// refresh) to rehydrate the existing room state instead of starting from
 	// an empty room.
 	DefaultRoomEvictGrace = 30 * time.Second
+	// DefaultHostDisconnectGrace is how long the current host role is reserved
+	// after the host's WebSocket disconnects before transferring host to another
+	// connected authenticated member. Prevents host flapping on mobile networks.
+	DefaultHostDisconnectGrace = 45 * time.Second
 	// authExchangeTimeout is how long a client has to complete auth:exchange
 	// before the connection is treated as a guest.
 	authExchangeTimeout = 30 * time.Second
@@ -70,6 +74,9 @@ type Options struct {
 	// RoomEvictGrace is how long an empty room is retained after its last
 	// member disconnects before eviction. Zero uses DefaultRoomEvictGrace.
 	RoomEvictGrace time.Duration
+	// HostDisconnectGrace is how long the current host role stays reserved
+	// after the host disconnects. Zero uses DefaultHostDisconnectGrace.
+	HostDisconnectGrace time.Duration
 }
 
 // Option modifies Hub construction options.
@@ -150,28 +157,40 @@ func WithRoomEvictGrace(d time.Duration) Option {
 	}
 }
 
+// WithHostDisconnectGrace sets how long the host role remains reserved after
+// the host disconnects before transferring host to another eligible member.
+func WithHostDisconnectGrace(d time.Duration) Option {
+	return func(o *Options) {
+		if d > 0 {
+			o.HostDisconnectGrace = d
+		}
+	}
+}
+
 // Hub owns all rooms and active connections. All mutable room and membership
 // state is guarded by mu. Client outbound channels are bounded and never closed
 // by the Hub; cancellation stops writes and triggers disconnect cleanup.
 type Hub struct {
-	mu           sync.Mutex
-	rooms        map[string]*room
-	clients      map[string]*client
-	closed       bool
-	readLimit    int64
-	sendBuffer   int
-	writeTimeout time.Duration
-	now          func() time.Time
-	newID        func() (string, error)
-	ticketStore  *auth.TicketStore
-	rateLimiter  *security.RateLimiter
-	roomEvictGrace time.Duration
+	mu                  sync.Mutex
+	rooms               map[string]*room
+	clients             map[string]*client
+	closed              bool
+	readLimit           int64
+	sendBuffer          int
+	writeTimeout        time.Duration
+	now                 func() time.Time
+	newID               func() (string, error)
+	ticketStore         *auth.TicketStore
+	rateLimiter         *security.RateLimiter
+	roomEvictGrace      time.Duration
+	hostDisconnectGrace time.Duration
 }
 
 type room struct {
 	id            string
 	revision      uint64
 	hostID        string
+	hostUserID    string
 	members       []*client
 	playback      PlaybackState
 	queue         []*queueItem
@@ -179,8 +198,13 @@ type room struct {
 	// emptySince is non-zero when the room has no members and is awaiting
 	// eviction after the grace period. Zero (the zero value of time.Time)
 	// means the room has at least one member.
-	emptySince   time.Time
-	evictTimer   *time.Timer
+	emptySince time.Time
+	evictTimer *time.Timer
+	// hostDisconnectedSince is non-zero when the current host's socket has
+	// disconnected and the host slot is reserved pending reconnection or
+	// grace-period expiration.
+	hostDisconnectedSince time.Time
+	hostTimer             *time.Timer
 }
 
 type client struct {
@@ -226,6 +250,9 @@ func New(options ...Option) *Hub {
 	if opts.RoomEvictGrace <= 0 {
 		opts.RoomEvictGrace = DefaultRoomEvictGrace
 	}
+	if opts.HostDisconnectGrace <= 0 {
+		opts.HostDisconnectGrace = DefaultHostDisconnectGrace
+	}
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
@@ -233,16 +260,17 @@ func New(options ...Option) *Hub {
 		opts.IDGenerator = generateClientID
 	}
 	return &Hub{
-		rooms:            make(map[string]*room),
-		clients:          make(map[string]*client),
-		readLimit:        opts.ReadLimit,
-		sendBuffer:       opts.SendBuffer,
-		writeTimeout:     opts.WriteTimeout,
-		now:              opts.Clock,
-		newID:            opts.IDGenerator,
-		ticketStore:      opts.TicketStore,
-		rateLimiter:      opts.RateLimiter,
-		roomEvictGrace:   opts.RoomEvictGrace,
+		rooms:               make(map[string]*room),
+		clients:             make(map[string]*client),
+		readLimit:           opts.ReadLimit,
+		sendBuffer:          opts.SendBuffer,
+		writeTimeout:        opts.WriteTimeout,
+		now:                 opts.Clock,
+		newID:               opts.IDGenerator,
+		ticketStore:         opts.TicketStore,
+		rateLimiter:         opts.RateLimiter,
+		roomEvictGrace:      opts.RoomEvictGrace,
+		hostDisconnectGrace: opts.HostDisconnectGrace,
 	}
 }
 
@@ -476,6 +504,30 @@ func (h *Hub) handleAuthExchange(c *client, ticket string) {
 		Authenticated: true,
 	})
 	_ = c.enqueue(ready)
+
+	// If the client already joined a room before authenticating, record their
+	// verified userID if they own the host slot, restore a reserved host slot
+	// belonging to this userID, or claim a vacant host slot.
+	if c.roomID != "" {
+		if activeRoom := h.rooms[c.roomID]; activeRoom != nil {
+			if activeRoom.hostID == c.id {
+				activeRoom.hostUserID = c.userID
+				h.cancelHostGraceLocked(activeRoom)
+			} else if !activeRoom.hostDisconnectedSince.IsZero() && activeRoom.hostUserID != "" && activeRoom.hostUserID == c.userID {
+				h.cancelHostGraceLocked(activeRoom)
+				activeRoom.hostID = c.id
+				activeRoom.hostUserID = c.userID
+				activeRoom.revision++
+				h.broadcastRoomStateLocked(activeRoom, h.nowMs())
+			} else if activeRoom.hostID == "" {
+				h.cancelHostGraceLocked(activeRoom)
+				activeRoom.hostID = c.id
+				activeRoom.hostUserID = c.userID
+				activeRoom.revision++
+				h.broadcastRoomStateLocked(activeRoom, h.nowMs())
+			}
+		}
+	}
 }
 
 // isAuthorizedForPlayback reports whether the client may control playback in
@@ -520,9 +572,14 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 
 	activeRoom := h.rooms[roomID]
 	if activeRoom == nil {
+		hostUserID := ""
+		if c.authenticated {
+			hostUserID = c.userID
+		}
 		activeRoom = &room{
-			id:     roomID,
-			hostID: c.id,
+			id:         roomID,
+			hostID:     c.id,
+			hostUserID: hostUserID,
 			playback: PlaybackState{
 				Action:          ActionPause,
 				Position:        0,
@@ -530,17 +587,37 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 			},
 		}
 		h.rooms[roomID] = activeRoom
-	} else if !activeRoom.emptySince.IsZero() {
-		// A client is joining a room that was empty and retained within the
-		// eviction grace period (e.g. after a browser refresh). Cancel the
-		// pending eviction so the existing playback and queue state survive.
-		activeRoom.emptySince = time.Time{}
-		if activeRoom.evictTimer != nil {
-			activeRoom.evictTimer.Stop()
-			activeRoom.evictTimer = nil
+	} else {
+		if !activeRoom.emptySince.IsZero() {
+			// A client is joining a room that was empty and retained within the
+			// eviction grace period (e.g. after a browser refresh). Cancel the
+			// pending eviction so the existing playback and queue state survive.
+			activeRoom.emptySince = time.Time{}
+			if activeRoom.evictTimer != nil {
+				activeRoom.evictTimer.Stop()
+				activeRoom.evictTimer = nil
+			}
 		}
-		// The prior host disconnected; the new joiner becomes the host.
-		activeRoom.hostID = c.id
+		// Restore the host socket cleanly if the original host reconnects
+		// during the grace period; otherwise keep hostID reserved until the
+		// grace timer expires.
+		if !activeRoom.hostDisconnectedSince.IsZero() {
+			if c.authenticated && activeRoom.hostUserID != "" && c.userID == activeRoom.hostUserID {
+				h.cancelHostGraceLocked(activeRoom)
+				activeRoom.hostID = c.id
+				activeRoom.hostUserID = c.userID
+			} else if activeRoom.hostUserID == "" && len(activeRoom.members) == 0 {
+				// Unauthenticated room with no user identity to reserve for.
+				h.cancelHostGraceLocked(activeRoom)
+				activeRoom.hostID = c.id
+				if c.authenticated {
+					activeRoom.hostUserID = c.userID
+				}
+			}
+		} else if activeRoom.hostID == "" && c.authenticated {
+			activeRoom.hostID = c.id
+			activeRoom.hostUserID = c.userID
+		}
 	}
 	activeRoom.members = append(activeRoom.members, c)
 	activeRoom.revision++
@@ -933,6 +1010,9 @@ func (h *Hub) detachFromRoomLocked(c *client, notifyClient bool) {
 		}
 	}
 	if len(room.members) == 0 {
+		if room.hostID == c.id {
+			h.startHostGraceLocked(room)
+		}
 		// Retain the room for the eviction grace period so a reconnecting
 		// client (e.g. after a browser refresh) can rehydrate the existing
 		// playback and queue state instead of starting from an empty room.
@@ -946,14 +1026,81 @@ func (h *Hub) detachFromRoomLocked(c *client, notifyClient bool) {
 	room.revision++
 	room.queueRevision++
 	if room.hostID == c.id {
-		// Temporary pre-auth host continuity: promote the earliest remaining
-		// member until M002 supplies authenticated ownership.
-		room.hostID = room.members[0].id
+		// Reserve the host slot during the grace period so brief mobile
+		// disconnects/reconnects do not flap the host role.
+		h.startHostGraceLocked(room)
 	}
 	h.broadcastRoomStateLocked(room, h.nowMs())
 	if len(room.queue) > 0 {
 		h.broadcastQueueStateLocked(room, h.nowMs())
 	}
+}
+
+func (h *Hub) startHostGraceLocked(r *room) {
+	if r.hostTimer != nil {
+		r.hostTimer.Stop()
+	}
+	r.hostDisconnectedSince = h.now()
+	roomID := r.id
+	r.hostTimer = time.AfterFunc(h.hostDisconnectGrace, func() {
+		h.expireHostGrace(roomID)
+	})
+}
+
+func (h *Hub) cancelHostGraceLocked(r *room) {
+	r.hostDisconnectedSince = time.Time{}
+	if r.hostTimer != nil {
+		r.hostTimer.Stop()
+		r.hostTimer = nil
+	}
+}
+
+// expireHostGrace transfers host once to the earliest connected eligible
+// (authenticated) member if the original host is still disconnected after
+// the grace period.
+func (h *Hub) expireHostGrace(roomID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	r := h.rooms[roomID]
+	if r == nil || r.hostDisconnectedSince.IsZero() {
+		return
+	}
+	if remaining := h.hostDisconnectGrace - h.now().Sub(r.hostDisconnectedSince); remaining > 0 {
+		r.hostTimer = time.AfterFunc(remaining, func() {
+			h.expireHostGrace(roomID)
+		})
+		return
+	}
+	r.hostDisconnectedSince = time.Time{}
+	r.hostTimer = nil
+
+	if len(r.members) == 0 {
+		return
+	}
+
+	var nextHost *client
+	for _, member := range r.members {
+		if member.authenticated {
+			nextHost = member
+			break
+		}
+	}
+	if nextHost == nil {
+		// No eligible authenticated member is connected; clear the reserved
+		// host slot so the next authenticated user claims host cleanly.
+		r.hostID = ""
+		r.hostUserID = ""
+		r.revision++
+		h.broadcastRoomStateLocked(r, h.nowMs())
+		return
+	}
+	r.hostID = nextHost.id
+	r.hostUserID = nextHost.userID
+	r.revision++
+	h.broadcastRoomStateLocked(r, h.nowMs())
 }
 
 // evictExpiredRoom deletes an empty room once its eviction grace period has
@@ -978,6 +1125,7 @@ func (h *Hub) evictExpiredRoom(roomID string) {
 		})
 		return
 	}
+	h.cancelHostGraceLocked(room)
 	delete(h.rooms, roomID)
 	room.evictTimer = nil
 }
