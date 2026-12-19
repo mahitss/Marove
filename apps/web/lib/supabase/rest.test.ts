@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getProfile } from "./rest.ts";
+import { getProfile, signInWithPassword, signUpWithPassword } from "./rest.ts";
 
 test("getProfile maps PostgREST snake_case profile columns to camelCase", async (t) => {
   const previousUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -181,4 +181,159 @@ test("getProfile returns no_row when PostgREST returns an empty array", async (t
   });
 
   assert.deepEqual(profile, { error: "supabase_profile_failed:no_row" });
+});
+
+function withSupabaseEnv(t: test.TestContext): void {
+  const previousUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const previousKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const originalFetch = globalThis.fetch;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://project-ref.supabase.co/";
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key-placeholder";
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (previousUrl === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = previousUrl;
+    }
+    if (previousKey === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = previousKey;
+    }
+  });
+}
+
+test("signUpWithPassword sends display_name and full_name metadata and handles instant session", async (t) => {
+  withSupabaseEnv(t);
+
+  let requestedUrl = "";
+  let sentBody: Record<string, unknown> = {};
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    requestedUrl = String(input);
+    sentBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        access_token: "test-access-token",
+        refresh_token: "test-refresh-token",
+        expires_in: 3600,
+        user: { id: "user-new-1", email: "alex@example.com" },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  const result = await signUpWithPassword({
+    email: "alex@example.com",
+    password: "strong-password-1",
+    displayName: "Alex Rivera",
+  });
+
+  assert.equal(requestedUrl, "https://project-ref.supabase.co/auth/v1/signup");
+  assert.deepEqual(sentBody, {
+    email: "alex@example.com",
+    password: "strong-password-1",
+    data: {
+      display_name: "Alex Rivera",
+      full_name: "Alex Rivera",
+    },
+  });
+  assert.deepEqual(result, {
+    session: {
+      accessToken: "test-access-token",
+      refreshToken: "test-refresh-token",
+      expiresIn: 3600,
+    },
+    user: { id: "user-new-1", email: "alex@example.com" },
+  });
+});
+
+test("signUpWithPassword returns session: null when email confirmation is required", async (t) => {
+  withSupabaseEnv(t);
+
+  // Top-level GoTrue user response (no session tokens).
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        id: "user-pending-1",
+        email: "pending@example.com",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  const topLevel = await signUpWithPassword({
+    email: "pending@example.com",
+    password: "strong-password-1",
+    displayName: "Pending User",
+  });
+  assert.deepEqual(topLevel, {
+    session: null,
+    user: { id: "user-pending-1", email: "pending@example.com" },
+  });
+
+  // Nested { user, session: null } response shape.
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        user: { id: "user-pending-2", email: "pending2@example.com" },
+        session: null,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  const nested = await signUpWithPassword({
+    email: "pending2@example.com",
+    password: "strong-password-1",
+    displayName: "Pending Two",
+  });
+  assert.deepEqual(nested, {
+    session: null,
+    user: { id: "user-pending-2", email: "pending2@example.com" },
+  });
+});
+
+test("signUpWithPassword surfaces error codes cleanly on non-OK responses", async (t) => {
+  withSupabaseEnv(t);
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error_code: "user_already_exists",
+        msg: "User already registered",
+      }),
+      { status: 422, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  const result = await signUpWithPassword({
+    email: "taken@example.com",
+    password: "strong-password-1",
+    displayName: "Taken",
+  });
+  assert.deepEqual(result, { error: "user_already_exists" });
+});
+
+test("signInWithPassword returns user summary alongside session tokens", async (t) => {
+  withSupabaseEnv(t);
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        access_token: "test-access-token",
+        refresh_token: "test-refresh-token",
+        expires_in: 1800,
+        user: { id: "user-42", email: "listener@example.com" },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  const result = await signInWithPassword("listener@example.com", "secret-pw");
+  assert.deepEqual(result, {
+    session: {
+      accessToken: "test-access-token",
+      refreshToken: "test-refresh-token",
+      expiresIn: 1800,
+    },
+    user: { id: "user-42", email: "listener@example.com" },
+  });
 });

@@ -50,13 +50,23 @@ export async function GET(): Promise<NextResponse> {
     status = profile.status ?? "active";
   }
 
+  const metaDisplayName =
+    typeof verified.user.raw_user_meta_data?.display_name === "string"
+      ? verified.user.raw_user_meta_data.display_name.trim()
+      : "";
+  const metaFullName =
+    typeof verified.user.raw_user_meta_data?.full_name === "string"
+      ? verified.user.raw_user_meta_data.full_name.trim()
+      : "";
+
   return NextResponse.json({
     authenticated: true,
     userId: verified.user.id,
     displayName:
-      displayName ??
-      verified.user.raw_user_meta_data?.display_name ??
-      verified.user.email ??
+      displayName ||
+      metaDisplayName ||
+      metaFullName ||
+      verified.user.email ||
       "",
     platformRole,
     status,

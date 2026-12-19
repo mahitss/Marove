@@ -51,5 +51,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     session.expiresIn,
   );
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({
+    ok: true,
+    userId: result.user?.id ?? null,
+  });
 }
