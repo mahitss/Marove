@@ -47,6 +47,7 @@ type YouTubePlayerLike = {
   unMute(): void;
   getVolume(): number;
   isMuted(): boolean;
+  getVideoData?(): { title?: string; video_id?: string };
   destroy(): void;
 };
 
@@ -205,6 +206,8 @@ export type YouTubePlayerHandle = {
   isMuted(): boolean;
   /** Retries playback inside a user gesture when autoplay was blocked. */
   resumePlayback(): void;
+  /** Re-aligns the player immediately to the latest synced room timestamp. */
+  resyncNow(): void;
   /** Sets the local volume level (0-100). */
   setVolume(volume: number): void;
   /** Mutes the local player. */
@@ -227,6 +230,10 @@ type YouTubePlayerProps = {
   muted?: boolean;
   /** Fired once when the video reaches its end (ENDED state). */
   onEnded?: () => void;
+  /** Incremented by the room hook on wake-up/resume to force an immediate seek. */
+  resyncSignal?: number;
+  /** Reports the loaded YouTube video title when available for Media Session. */
+  onVideoTitleChange?: (title: string | null) => void;
 };
 
 /**
@@ -244,6 +251,8 @@ export function YouTubePlayer({
   volume,
   muted,
   onEnded,
+  resyncSignal = 0,
+  onVideoTitleChange,
 }: YouTubePlayerProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YouTubePlayerLike | null>(null);
@@ -276,11 +285,13 @@ export function YouTubePlayer({
   const volumeLevelRef = useRef(volumeLevel);
   const isMutedRef = useRef(isMuted);
   const onEndedRef = useRef(onEnded);
+  const onVideoTitleChangeRef = useRef(onVideoTitleChange);
   useEffect(() => {
     volumeLevelRef.current = volumeLevel;
     isMutedRef.current = isMuted;
     onEndedRef.current = onEnded;
-  }, [volumeLevel, isMuted, onEnded]);
+    onVideoTitleChangeRef.current = onVideoTitleChange;
+  }, [volumeLevel, isMuted, onEnded, onVideoTitleChange]);
 
   const [viewState, setViewState] = useState<"loading" | "ready" | "error">("loading");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -501,6 +512,9 @@ export function YouTubePlayer({
 
   useEffect(() => {
     videoIdRef.current = normalizedVideoId;
+    if (!normalizedVideoId) {
+      onVideoTitleChangeRef.current?.(null);
+    }
   }, [normalizedVideoId]);
 
   // Apply local volume/mute to the YouTube player whenever they change.
@@ -640,10 +654,28 @@ export function YouTubePlayer({
                 setNeedsActivation(false);
                 // Allow onEnded to fire again for the next play session.
                 endedFiredRef.current = false;
+                try {
+                  const title = event.target.getVideoData?.()?.title?.trim();
+                  if (title) {
+                    onVideoTitleChangeRef.current?.(title);
+                  }
+                } catch {
+                  // Video metadata is best-effort for Media Session display.
+                }
               }
-              if (newState === YT_STATE.CUED && cuePendingRef.current) {
-                cuePendingRef.current = false;
-                applyPlayback(playbackRef.current);
+              if (newState === YT_STATE.CUED) {
+                try {
+                  const title = event.target.getVideoData?.()?.title?.trim();
+                  if (title) {
+                    onVideoTitleChangeRef.current?.(title);
+                  }
+                } catch {
+                  // Video metadata is best-effort for Media Session display.
+                }
+                if (cuePendingRef.current) {
+                  cuePendingRef.current = false;
+                  applyPlayback(playbackRef.current);
+                }
               }
               if (newState === YT_STATE.ENDED && !endedFiredRef.current) {
                 endedFiredRef.current = true;
@@ -755,6 +787,76 @@ export function YouTubePlayer({
     return () => window.clearInterval(interval);
   }, []);
 
+  const resyncNow = useCallback(() => {
+    const player = playerRef.current;
+    const currentPlayback = playbackRef.current;
+    const targetVideoId = videoIdRef.current;
+    if (
+      !player ||
+      !playerReadyRef.current ||
+      !currentPlayback ||
+      !targetVideoId ||
+      loadedVideoIdRef.current !== targetVideoId
+    ) {
+      return;
+    }
+
+    lastAppliedPlaybackRef.current = null;
+    const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+    if (currentPlayback.action === "play") {
+      const expected = computeExpectedPosition(currentPlayback, serverNow, true);
+      const current = safeGetCurrentTime(player);
+      if (
+        playerStateRef.current !== YT_STATE.PLAYING ||
+        Math.abs(current - expected) > SEEK_DEADBAND_SECONDS
+      ) {
+        try {
+          player.seekTo(expected, true);
+        } catch {
+          // Ignore transient player errors; drift loop retries.
+        }
+      }
+      try {
+        player.playVideo();
+      } catch {
+        // Respect mobile autoplay restrictions; activation banner handles resume.
+      }
+      scheduleActivationCheck();
+      return;
+    }
+
+    applyPlayback(currentPlayback);
+  }, [applyPlayback, scheduleActivationCheck]);
+
+  // Re-sync immediately when returning from mobile background / screen lock.
+  useEffect(() => {
+    if (resyncSignal <= 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      resyncNow();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [resyncSignal, resyncNow]);
+
+  useEffect(() => {
+    const onVisibilityOrPageShow = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      resyncNow();
+    };
+    document.addEventListener("visibilitychange", onVisibilityOrPageShow);
+    window.addEventListener("pageshow", onVisibilityOrPageShow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityOrPageShow);
+      window.removeEventListener("pageshow", onVisibilityOrPageShow);
+    };
+  }, [resyncNow]);
+
   const resumePlayback = useCallback(() => {
     const player = playerRef.current;
     if (!player) {
@@ -780,6 +882,7 @@ export function YouTubePlayer({
       isMuted: () =>
         playerRef.current ? playerRef.current.isMuted() : isMuted,
       resumePlayback,
+      resyncNow,
       setVolume: (nextVolume: number) => {
         const player = playerRef.current;
         if (player) {
@@ -811,7 +914,7 @@ export function YouTubePlayer({
         }
       },
     }),
-    [resumePlayback, volumeLevel, isMuted],
+    [resumePlayback, resyncNow, volumeLevel, isMuted],
   );
 
   return (

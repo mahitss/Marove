@@ -331,4 +331,39 @@ test("destroy closes the socket and clears timers", () => {
   captured!.simulateOpen();
   client.destroy();
   assert.equal(captured!.closed, true);
+  assert.equal(client.isOpen(), false);
+  assert.equal(client.resume(), "noop");
+});
+
+test("resume refreshes room state and clock probes when open, reconnects when dropped", () => {
+  captured = null;
+  const WebSocketImpl = makeWebSocketImpl();
+
+  const client = new SyncClient({
+    url: "ws://localhost:8080/ws",
+    roomId: "ROOM-1",
+    WebSocketImpl,
+  });
+  client.start();
+  captured!.simulateOpen();
+  captured!.simulateMessage(sessionReady("client-1"));
+
+  assert.equal(client.isOpen(), true);
+  const firstSocket = captured!;
+  firstSocket.messages = [];
+
+  assert.equal(client.resume(), "refreshed");
+  const types = parseMessages(firstSocket.messages).map(
+    (m) => (m as { type?: string }).type,
+  );
+  assert.equal(types[0], "room:join");
+  assert.equal(types.filter((t) => t === "time:ping").length, 3);
+
+  // Drop the socket and verify resume reconnects immediately.
+  firstSocket.close();
+  assert.equal(client.isOpen(), false);
+  assert.equal(client.resume(), "reconnecting");
+  assert.notEqual(captured, firstSocket);
+
+  client.destroy();
 });

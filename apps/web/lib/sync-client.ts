@@ -189,6 +189,49 @@ export class SyncClient {
     this.openSocket("connecting");
   }
 
+  /** True when the underlying socket is open and session:ready was received. */
+  isOpen(): boolean {
+    return Boolean(
+      this.socket &&
+        this.socket.readyState === this.WebSocketImpl.OPEN &&
+        this.sessionId !== null,
+    );
+  }
+
+  /**
+   * Called when the browser returns from background, screen lock, or offline
+   * state. If the socket is still open, requests a fresh room/queue snapshot
+   * and re-runs NTP clock probes. If dropped, reconnects immediately without
+   * waiting for backoff timers.
+   */
+  resume(): "refreshed" | "reconnecting" | "noop" {
+    if (this.destroyed || this.authRejected) {
+      return "noop";
+    }
+    if (
+      this.socket &&
+      this.socket.readyState === this.WebSocketImpl.OPEN &&
+      this.sessionId !== null
+    ) {
+      this.sendMessage({
+        type: "room:join",
+        roomId: this.roomId,
+      });
+      this.sendClockProbes();
+      return "refreshed";
+    }
+    if (
+      this.socket &&
+      this.socket.readyState === this.WebSocketImpl.CONNECTING
+    ) {
+      return "noop";
+    }
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
+    this.openSocket("reconnecting");
+    return "reconnecting";
+  }
+
   /** Sends a host playback command. The server remains the authorizer. */
   sendControl(
     action: PlaybackAction,

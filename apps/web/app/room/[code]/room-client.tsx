@@ -25,6 +25,11 @@ import {
 } from "@/lib/use-sync-room";
 import { extractYouTubeVideoId, isValidYouTubeVideoId } from "@/lib/youtube";
 import { getStoredAudio, setStoredAudio } from "@/lib/audio";
+import {
+  bindMediaSessionHandlers,
+  updateMediaSessionMetadata,
+  updateMediaSessionPlaybackState,
+} from "@/lib/media-session";
 
 const DRIFT_TOLERANCE_MS = Math.round(DRIFT_THRESHOLD_SECONDS * 1000);
 
@@ -118,6 +123,10 @@ export function RoomClient({ code }: { code: string }) {
   const [activeTab, setActiveTab] = useState<"queue" | "listeners">("queue");
   const [queueInput, setQueueInput] = useState("");
   const [queueInputError, setQueueInputError] = useState<string | null>(null);
+  const [trackTitleInfo, setTrackTitleInfo] = useState<{
+    videoId: string;
+    title: string;
+  } | null>(null);
 
   // Local per-user audio state, persisted to localStorage.
   const storedAudio = getStoredAudio();
@@ -127,6 +136,101 @@ export function RoomClient({ code }: { code: string }) {
   useEffect(() => {
     setStoredAudio({ volume, muted });
   }, [volume, muted]);
+
+  const activeVideoId =
+    snapshot.playback?.videoId && isValidYouTubeVideoId(snapshot.playback.videoId)
+      ? snapshot.playback.videoId
+      : null;
+  const activeTrackTitle =
+    activeVideoId && trackTitleInfo?.videoId === activeVideoId
+      ? trackTitleInfo.title
+      : null;
+  const activeIsPlaying =
+    Boolean(activeVideoId) && snapshot.playback?.action === "play";
+  const canHostControl =
+    validCode &&
+    snapshot.status === "connected" &&
+    snapshot.sessionId !== null &&
+    snapshot.authenticated &&
+    snapshot.roomState !== null &&
+    snapshot.sessionId === snapshot.roomState.hostId;
+  const hasQueuedNext = (snapshot.queue?.items ?? []).some(
+    (item) =>
+      item.status === "queued" && isValidYouTubeVideoId(item.videoId),
+  );
+
+  const mediaHandlersRef = useRef<{
+    play: () => void;
+    pause: () => void;
+    next: () => void;
+  }>({
+    play: () => {},
+    pause: () => {},
+    next: () => {},
+  });
+
+  useEffect(() => {
+    mediaHandlersRef.current = {
+      play: () => {
+        const position = Math.max(0, playerRef.current?.getCurrentTime() ?? 0);
+        sendControl("play", position);
+      },
+      pause: () => {
+        const position = Math.max(0, playerRef.current?.getCurrentTime() ?? 0);
+        sendControl("pause", position);
+      },
+      next: () => {
+        sendQueueSkip();
+      },
+    };
+  }, [sendControl, sendQueueSkip]);
+
+  useEffect(() => {
+    if (!validCode) {
+      return;
+    }
+    if (!activeVideoId) {
+      updateMediaSessionMetadata(null);
+      updateMediaSessionPlaybackState("none");
+      return;
+    }
+    updateMediaSessionMetadata({
+      title: activeTrackTitle ?? `YouTube · ${activeVideoId}`,
+      artist: "MAROVE",
+      album: `Room ${normalizedCode}`,
+      artwork: [
+        { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+        { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      ],
+    });
+    updateMediaSessionPlaybackState(activeIsPlaying ? "playing" : "paused");
+  }, [
+    validCode,
+    activeVideoId,
+    activeTrackTitle,
+    activeIsPlaying,
+    normalizedCode,
+  ]);
+
+  useEffect(() => {
+    if (!validCode || !canHostControl || !activeVideoId) {
+      return bindMediaSessionHandlers({});
+    }
+    return bindMediaSessionHandlers({
+      onPlay: () => mediaHandlersRef.current.play(),
+      onPause: () => mediaHandlersRef.current.pause(),
+      onNextTrack: hasQueuedNext
+        ? () => mediaHandlersRef.current.next()
+        : undefined,
+    });
+  }, [validCode, canHostControl, activeVideoId, hasQueuedNext]);
+
+  useEffect(() => {
+    return () => {
+      updateMediaSessionMetadata(null);
+      updateMediaSessionPlaybackState("none");
+    };
+  }, []);
 
   if (!validCode) {
     return (
@@ -468,6 +572,14 @@ export function RoomClient({ code }: { code: string }) {
                 volume={volume}
                 muted={muted}
                 onEnded={handleVideoEnded}
+                resyncSignal={snapshot.resumeCount}
+                onVideoTitleChange={(title) => {
+                  if (!videoId || !title) {
+                    setTrackTitleInfo(null);
+                    return;
+                  }
+                  setTrackTitleInfo({ videoId, title });
+                }}
               />
             </div>
 

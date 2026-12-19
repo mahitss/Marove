@@ -52,6 +52,8 @@ export type SyncRoomSnapshot = {
   userId: string | null;
   displayName: string | null;
   platformRole: string | null;
+  /** Incremented whenever the app resumes from background, bfcache, or offline. */
+  resumeCount: number;
 };
 
 const INITIAL_SNAPSHOT: SyncRoomSnapshot = {
@@ -69,6 +71,7 @@ const INITIAL_SNAPSHOT: SyncRoomSnapshot = {
   userId: null,
   displayName: null,
   platformRole: null,
+  resumeCount: 0,
 };
 
 export type SyncRoomController = {
@@ -328,7 +331,11 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       void refreshTicket();
     });
 
-    const recheckTicketOnReturn = () => {
+    let lastResumeAt = 0;
+    let backgrounded = false;
+    const RESUME_COALESCE_MS = 250;
+
+    const handleResume = () => {
       if (disposed) {
         return;
       }
@@ -338,14 +345,64 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       ) {
         return;
       }
-      if (currentMode === "guest") {
+      const now = Date.now();
+      if (now - lastResumeAt < RESUME_COALESCE_MS) {
+        return;
+      }
+      lastResumeAt = now;
+      backgrounded = false;
+
+      // Prompt the player to re-align against the latest synced timestamp.
+      setSnapshot((previous) => ({
+        ...previous,
+        resumeCount: previous.resumeCount + 1,
+      }));
+
+      if (currentMode === "authenticated") {
+        if (currentClient?.isOpen()) {
+          currentClient.resume();
+        } else {
+          // Single-use WS tickets cannot be replayed after a drop; mint a
+          // fresh ticket so reconnect succeeds on the first attempt.
+          void refreshTicket({ forceReconnect: true });
+        }
+        return;
+      }
+
+      if (currentClient?.isOpen()) {
+        currentClient.resume();
         void refreshTicket();
+      } else {
+        void refreshTicket({ forceReconnect: true });
       }
     };
+
     const onVisibilityChange = () => {
-      recheckTicketOnReturn();
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        backgrounded = true;
+        return;
+      }
+      handleResume();
     };
-    window.addEventListener("focus", recheckTicketOnReturn);
+    const onPageHide = () => {
+      backgrounded = true;
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || backgrounded) {
+        handleResume();
+      }
+    };
+    const onOnline = () => {
+      handleResume();
+    };
+
+    window.addEventListener("focus", handleResume);
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     void refreshTicket();
@@ -355,7 +412,10 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       ticketRequestId += 1;
       clearRetryTimer();
       unsubscribeAuth();
-      window.removeEventListener("focus", recheckTicketOnReturn);
+      window.removeEventListener("focus", handleResume);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       if (currentClient) {
         currentClient.destroy();
