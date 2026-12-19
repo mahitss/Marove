@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  MAX_SCHEDULE_DELAY_MS,
+  YT_PLAYER_STATE,
+  computeScheduleDelayMs,
+  executeRemotePlayback,
+  type SyncablePlayer,
+} from "./player-sync.ts";
+
+function makeMockPlayer(initialTime = 0) {
+  const calls: string[] = [];
+  let currentTime = initialTime;
+  const player: SyncablePlayer = {
+    playVideo() {
+      calls.push("play");
+    },
+    pauseVideo() {
+      calls.push("pause");
+    },
+    seekTo(seconds: number) {
+      currentTime = seconds;
+      calls.push(`seek:${seconds}`);
+    },
+    getCurrentTime() {
+      return currentTime;
+    },
+  };
+  return { player, calls };
+}
+
+test("computeScheduleDelayMs runs pause and seek immediately and clamps play delay", () => {
+  const now = 10_000;
+  // Even with a badly skewed clock, pause and seek execute immediately.
+  assert.equal(
+    computeScheduleDelayMs(
+      { action: "pause", position: 15, startAtServerTs: now + 5000 },
+      now,
+      0,
+    ),
+    0,
+  );
+  assert.equal(
+    computeScheduleDelayMs(
+      { action: "seek", position: 30, startAtServerTs: now + 5000 },
+      now,
+      0,
+    ),
+    0,
+  );
+  // Play honours short lead time.
+  assert.equal(
+    computeScheduleDelayMs(
+      { action: "play", position: 0, startAtServerTs: now + 250 },
+      now,
+      0,
+    ),
+    250,
+  );
+  // Play clamps runaway delay caused by skewed/uncalibrated clocks.
+  assert.equal(
+    computeScheduleDelayMs(
+      { action: "play", position: 0, startAtServerTs: now + 9000 },
+      now,
+      0,
+    ),
+    MAX_SCHEDULE_DELAY_MS,
+  );
+  // Past/immediate play executes at 0 ms.
+  assert.equal(
+    computeScheduleDelayMs(
+      { action: "play", position: 0, startAtServerTs: now - 100 },
+      now,
+      0,
+    ),
+    0,
+  );
+});
+
+test("host pause immediately pauses listener and seeks to exact timestamp", () => {
+  const { player, calls } = makeMockPlayer(44.2);
+  const result = executeRemotePlayback({
+    player,
+    playback: { action: "pause", position: 42.5, startAtServerTs: 10_250 },
+    playerState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 10_000,
+  });
+
+  assert.deepEqual(result, {
+    soughtTo: 42.5,
+    calledPlay: false,
+    calledPause: true,
+  });
+  assert.deepEqual(calls, ["pause", "seek:42.5"]);
+});
+
+test("host pause during mid-transition buffering pauses before and after seek", () => {
+  const { player, calls } = makeMockPlayer(12);
+  executeRemotePlayback({
+    player,
+    playback: { action: "pause", position: 18.75, startAtServerTs: 10_250 },
+    playerState: YT_PLAYER_STATE.BUFFERING,
+    serverNowMs: 10_000,
+  });
+
+  assert.deepEqual(calls, ["pause", "seek:18.75", "pause"]);
+});
+
+test("host play seeks listener to expected timestamp and starts playback", () => {
+  const { player, calls } = makeMockPlayer(0);
+  const result = executeRemotePlayback({
+    player,
+    playback: { action: "play", position: 20, startAtServerTs: 10_000 },
+    playerState: YT_PLAYER_STATE.PAUSED,
+    serverNowMs: 12_000,
+  });
+
+  assert.deepEqual(result, {
+    soughtTo: 22,
+    calledPlay: true,
+    calledPause: false,
+  });
+  assert.deepEqual(calls, ["seek:22", "play"]);
+});
+
+test("host seek preserves paused/playing state and aligns exact timestamp", () => {
+  const paused = makeMockPlayer(5);
+  executeRemotePlayback({
+    player: paused.player,
+    playback: { action: "seek", position: 95.5, startAtServerTs: 10_250 },
+    playerState: YT_PLAYER_STATE.PAUSED,
+    serverNowMs: 10_000,
+  });
+  assert.deepEqual(paused.calls, ["seek:95.5"]);
+
+  const playing = makeMockPlayer(5);
+  executeRemotePlayback({
+    player: playing.player,
+    playback: { action: "seek", position: 95.5, startAtServerTs: 10_000 },
+    playerState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 11_000,
+  });
+  assert.deepEqual(playing.calls, ["seek:96.5", "play"]);
+});

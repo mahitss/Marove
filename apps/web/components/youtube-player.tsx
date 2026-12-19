@@ -14,7 +14,13 @@ import {
   hasExcessiveDrift,
   type PlaybackState,
 } from "@/lib/playback";
-import { localTimeToServer, serverTimeToLocal } from "@/lib/ntp";
+import { localTimeToServer } from "@/lib/ntp";
+import {
+  SEEK_DEADBAND_SECONDS,
+  YT_PLAYER_STATE as YT_STATE,
+  computeScheduleDelayMs,
+  executeRemotePlayback,
+} from "@/lib/player-sync";
 import { clampVolume, getStoredAudio, setStoredAudio } from "@/lib/audio";
 import { isValidYouTubeVideoId } from "@/lib/youtube";
 
@@ -22,17 +28,6 @@ const YOUTUBE_API_URL = "https://www.youtube.com/iframe_api";
 const YOUTUBE_API_TIMEOUT_MS = 12000;
 const ACTIVATION_CHECK_DELAY_MS = 1200;
 const CUE_FALLBACK_DELAY_MS = 600;
-const IMMEDIATE_THRESHOLD_MS = 25;
-const SEEK_DEADBAND_SECONDS = 0.05;
-
-const YT_STATE = {
-  UNSTARTED: -1,
-  ENDED: 0,
-  PLAYING: 1,
-  PAUSED: 2,
-  BUFFERING: 3,
-  CUED: 5,
-} as const;
 
 type YouTubePlayerLike = {
   playVideo(): void;
@@ -394,108 +389,41 @@ export function YouTubePlayer({
 
       lastAppliedPlaybackRef.current = nextPlayback;
 
-      const localNow = Date.now();
-      const startLocal = serverTimeToLocal(
-        nextPlayback.startAtServerTs,
+      const delay = computeScheduleDelayMs(
+        nextPlayback,
+        Date.now(),
         clockOffsetRef.current,
       );
 
-      const runScheduled = (action: () => void) => {
-        const delay = startLocal - localNow;
-        if (delay > IMMEDIATE_THRESHOLD_MS) {
-          applyTimerRef.current = window.setTimeout(() => {
-            applyTimerRef.current = null;
-            action();
-          }, delay);
-        } else {
-          action();
-        }
-      };
-
-      if (nextPlayback.action === "play") {
-        runScheduled(() => {
-          const activePlayer = playerRef.current;
-          if (!activePlayer) {
-            return;
-          }
-          const serverNow = localTimeToServer(
-            Date.now(),
-            clockOffsetRef.current,
-          );
-          const expected = computeExpectedPosition(
-            nextPlayback,
-            serverNow,
-            true,
-          );
-          const current = safeGetCurrentTime(activePlayer);
-          if (
-            playerStateRef.current !== YT_STATE.PLAYING ||
-            Math.abs(current - expected) > SEEK_DEADBAND_SECONDS
-          ) {
-            try {
-              activePlayer.seekTo(expected, true);
-            } catch {
-              // Ignore transient player errors; the drift loop retries.
-            }
-          }
-          try {
-            activePlayer.playVideo();
-          } catch {
-            // Activation overlay handles a blocked autoplay attempt.
-          }
-          scheduleActivationCheck();
-        });
-        return;
-      }
-
-      if (nextPlayback.action === "pause") {
-        runScheduled(() => {
-          const activePlayer = playerRef.current;
-          if (!activePlayer) {
-            return;
-          }
-          clearActivationTimer();
-          setNeedsActivation(false);
-          try {
-            activePlayer.pauseVideo();
-          } catch {
-            // Ignore transient player errors.
-          }
-          try {
-            activePlayer.seekTo(Math.max(0, nextPlayback.position), true);
-          } catch {
-            // Ignore transient player errors.
-          }
-        });
-        return;
-      }
-
-      // seek: preserve whether the player was playing locally.
-      runScheduled(() => {
+      const applyNow = () => {
         const activePlayer = playerRef.current;
         if (!activePlayer) {
           return;
         }
-        const state = playerStateRef.current;
-        const wasPlaying =
-          state === YT_STATE.PLAYING || state === YT_STATE.BUFFERING;
+        if (nextPlayback.action === "pause") {
+          clearActivationTimer();
+          setNeedsActivation(false);
+        }
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
-        const expected = computeExpectedPosition(
-          nextPlayback,
-          serverNow,
-          wasPlaying,
-        );
-        try {
-          activePlayer.seekTo(expected, true);
-        } catch {
-          // Ignore transient player errors.
+        executeRemotePlayback({
+          player: activePlayer,
+          playback: nextPlayback,
+          playerState: playerStateRef.current,
+          serverNowMs: serverNow,
+        });
+        if (nextPlayback.action === "play") {
+          scheduleActivationCheck();
         }
-        if (wasPlaying) {
-          try {
-            activePlayer.playVideo();
-          } catch {}
-        }
-      });
+      };
+
+      if (delay > 0) {
+        applyTimerRef.current = window.setTimeout(() => {
+          applyTimerRef.current = null;
+          applyNow();
+        }, delay);
+      } else {
+        applyNow();
+      }
     },
     [clearActivationTimer, clearApplyTimer, scheduleActivationCheck],
   );

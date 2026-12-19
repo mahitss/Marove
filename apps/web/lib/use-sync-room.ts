@@ -250,28 +250,31 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
           }));
         },
         onPlaybackSync: (message: PlaybackSyncMessage) => {
-          const playback: PlaybackState = {
-            action: message.action,
-            position: message.position,
-            startAtServerTs: message.startAtServerTs,
-          };
-          if (message.videoId) {
-            playback.videoId = message.videoId;
-          }
-          setSnapshot((previous) => ({
-            ...previous,
-            playback,
-            roomState: previous.roomState
-              ? {
-                  ...previous.roomState,
-                  revision: Math.max(
-                    previous.roomState.revision,
-                    message.revision,
-                  ),
-                  playback,
-                }
-              : previous.roomState,
-          }));
+          setSnapshot((previous) => {
+            const playback: PlaybackState = {
+              action: message.action,
+              position: message.position,
+              startAtServerTs: message.startAtServerTs,
+            };
+            const resolvedVideoId = message.videoId ?? previous.playback?.videoId;
+            if (resolvedVideoId) {
+              playback.videoId = resolvedVideoId;
+            }
+            return {
+              ...previous,
+              playback,
+              roomState: previous.roomState
+                ? {
+                    ...previous.roomState,
+                    revision: Math.max(
+                      previous.roomState.revision,
+                      message.revision,
+                    ),
+                    playback,
+                  }
+                : previous.roomState,
+            };
+          });
         },
         onServerError: (error: ErrorMessage) => {
           setSnapshot((previous) => ({ ...previous, serverError: error }));

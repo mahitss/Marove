@@ -1,0 +1,136 @@
+import { serverTimeToLocal } from "./ntp.ts";
+import { computeExpectedPosition, type PlaybackState } from "./playback.ts";
+
+/** Upper bound on scheduled play lead delay to guard against skewed clocks. */
+export const MAX_SCHEDULE_DELAY_MS = 500;
+export const IMMEDIATE_THRESHOLD_MS = 25;
+export const SEEK_DEADBAND_SECONDS = 0.05;
+
+export const YT_PLAYER_STATE = {
+  UNSTARTED: -1,
+  ENDED: 0,
+  PLAYING: 1,
+  PAUSED: 2,
+  BUFFERING: 3,
+  CUED: 5,
+} as const;
+
+export type SyncablePlayer = {
+  playVideo(): void;
+  pauseVideo(): void;
+  seekTo(seconds: number, allowSeekAhead: boolean): void;
+  getCurrentTime(): number;
+};
+
+/**
+ * Computes the scheduling delay (ms) for an authoritative playback command.
+ *
+ * - `pause` and `seek` always execute immediately (0 ms) so listeners stop or
+ *   jump with the host without waiting on clock lead time or skewed clocks.
+ * - `play` honours the server's short lead time clamped to [0, 500] ms.
+ */
+export function computeScheduleDelayMs(
+  playback: PlaybackState,
+  localNowMs: number,
+  clockOffsetMs: number,
+): number {
+  if (playback.action === "pause" || playback.action === "seek") {
+    return 0;
+  }
+  const startLocal = serverTimeToLocal(playback.startAtServerTs, clockOffsetMs);
+  const rawDelay = startLocal - localNowMs;
+  if (!Number.isFinite(rawDelay) || rawDelay <= IMMEDIATE_THRESHOLD_MS) {
+    return 0;
+  }
+  return Math.min(rawDelay, MAX_SCHEDULE_DELAY_MS);
+}
+
+/**
+ * Applies an authoritative remote playback command (`pause`, `play`, `seek`)
+ * directly to a YouTube-compatible player instance without emitting any
+ * outbound WebSocket events (no echo loops).
+ */
+export function executeRemotePlayback(options: {
+  player: SyncablePlayer;
+  playback: PlaybackState;
+  playerState: number;
+  serverNowMs: number;
+}): { soughtTo: number | null; calledPlay: boolean; calledPause: boolean } {
+  const { player, playback, playerState, serverNowMs } = options;
+
+  let current = 0;
+  try {
+    const raw = player.getCurrentTime();
+    current = Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    current = 0;
+  }
+
+  if (playback.action === "pause") {
+    const targetPos = Math.max(0, playback.position);
+    const wasBuffering =
+      playerState === YT_PLAYER_STATE.BUFFERING ||
+      playerState === YT_PLAYER_STATE.UNSTARTED;
+    try {
+      player.pauseVideo();
+    } catch {
+      // Ignore transient player errors.
+    }
+    try {
+      player.seekTo(targetPos, true);
+    } catch {
+      // Ignore transient player errors.
+    }
+    // If the player was mid-transition (buffering/unstarted), call pauseVideo
+    // once more after seeking so YouTube does not auto-resume.
+    if (wasBuffering) {
+      try {
+        player.pauseVideo();
+      } catch {
+        // Ignore transient player errors.
+      }
+    }
+    return { soughtTo: targetPos, calledPlay: false, calledPause: true };
+  }
+
+  if (playback.action === "play") {
+    const expected = computeExpectedPosition(playback, serverNowMs, true);
+    let soughtTo: number | null = null;
+    if (
+      playerState !== YT_PLAYER_STATE.PLAYING ||
+      Math.abs(current - expected) > SEEK_DEADBAND_SECONDS
+    ) {
+      try {
+        player.seekTo(expected, true);
+        soughtTo = expected;
+      } catch {
+        // Ignore transient player errors; drift loop retries.
+      }
+    }
+    try {
+      player.playVideo();
+    } catch {
+      // Activation overlay handles blocked autoplay attempts.
+    }
+    return { soughtTo, calledPlay: true, calledPause: false };
+  }
+
+  // seek: preserve whether the player was actively playing locally.
+  const wasPlaying =
+    playerState === YT_PLAYER_STATE.PLAYING ||
+    playerState === YT_PLAYER_STATE.BUFFERING;
+  const expected = computeExpectedPosition(playback, serverNowMs, wasPlaying);
+  try {
+    player.seekTo(expected, true);
+  } catch {
+    // Ignore transient player errors.
+  }
+  if (wasPlaying) {
+    try {
+      player.playVideo();
+    } catch {
+      // Ignore transient player errors.
+    }
+  }
+  return { soughtTo: expected, calledPlay: wasPlaying, calledPause: false };
+}
