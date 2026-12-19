@@ -57,6 +57,13 @@ function formatAuthError(code: string | undefined, fallback: string): string {
       return `Display name must be ${MAX_DISPLAY_NAME_LENGTH} characters or fewer.`;
     case "signup_disabled":
       return "New account sign-ups are currently paused.";
+    case "oauth_cancelled":
+      return "Google sign-in was cancelled. You can try again anytime.";
+    case "oauth_session_expired":
+      return "Your sign-in session expired before completing. Please try Google sign-in again.";
+    case "oauth_missing_code":
+    case "oauth_exchange_failed":
+      return "Could not complete Google sign-in. Please try again.";
     default:
       if (code && !code.startsWith("supabase_")) {
         return code;
@@ -78,7 +85,13 @@ function AuthFormContent() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [oauthLoading, setOauthLoading] = useState(false);
+  const [error, setError] = useState<string | null>(() => {
+    const queryError = searchParams.get("error");
+    return queryError
+      ? formatAuthError(queryError, "Could not complete sign-in. Please try again.")
+      : null;
+  });
   const [confirmationEmail, setConfirmationEmail] = useState<string | null>(
     null,
   );
@@ -261,6 +274,18 @@ function AuthFormContent() {
     [displayName, email, nextPath, password, router],
   );
 
+  const handleGoogleSignIn = useCallback(() => {
+    setError(null);
+    setConfirmationEmail(null);
+    setOauthLoading(true);
+    const startUrl =
+      nextPath !== "/"
+        ? `/api/auth/oauth/google?next=${encodeURIComponent(nextPath)}`
+        : "/api/auth/oauth/google";
+    window.location.assign(startUrl);
+  }, [nextPath]);
+
+  const busy = loading || oauthLoading;
   const isSignUp = mode === "signup";
   const inputClassName =
     "h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 outline-none placeholder:text-neutral-400 focus-visible:border-neutral-950 focus-visible:ring-2 focus-visible:ring-neutral-950/10 disabled:bg-neutral-50";
@@ -304,7 +329,7 @@ function AuthFormContent() {
               id="tab-signin"
               aria-selected={mode === "signin"}
               tabIndex={mode === "signin" ? 0 : -1}
-              disabled={loading}
+              disabled={busy}
               onClick={() => switchMode("signin")}
               className="relative flex-1 px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950 aria-selected:text-neutral-950 aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-neutral-950 not-aria-selected:text-neutral-500 hover:text-neutral-900 disabled:opacity-60"
             >
@@ -317,7 +342,7 @@ function AuthFormContent() {
               id="tab-signup"
               aria-selected={mode === "signup"}
               tabIndex={mode === "signup" ? 0 : -1}
-              disabled={loading}
+              disabled={busy}
               onClick={() => switchMode("signup")}
               className="relative flex-1 px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950 aria-selected:text-neutral-950 aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:bottom-0 aria-selected:after:border-b-2 aria-selected:after:border-neutral-950 not-aria-selected:text-neutral-500 hover:text-neutral-900 disabled:opacity-60"
             >
@@ -359,12 +384,54 @@ function AuthFormContent() {
             </div>
           )}
 
+          <div className="mt-5">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={handleGoogleSignIn}
+              className="h-10 w-full rounded-lg border-neutral-300 bg-white px-3 text-sm font-medium text-neutral-950 hover:bg-neutral-50 flex items-center justify-center gap-2.5"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className="h-4 w-4 shrink-0"
+              >
+                <path
+                  fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                />
+              </svg>
+              {oauthLoading ? "Redirecting to Google…" : "Continue with Google"}
+            </Button>
+
+            <div className="my-5 flex items-center gap-3">
+              <div className="h-px flex-1 bg-neutral-200" />
+              <span className="text-xs font-medium uppercase tracking-[0.12em] text-neutral-400">
+                or
+              </span>
+              <div className="h-px flex-1 bg-neutral-200" />
+            </div>
+          </div>
+
           <div
             role="tabpanel"
             aria-labelledby="tab-signin"
             hidden={mode !== "signin"}
           >
-            <form onSubmit={handleSignIn} className="mt-5 space-y-4">
+            <form onSubmit={handleSignIn} className="space-y-4">
               <div className="space-y-1.5">
                 <label
                   htmlFor="signin-email"
@@ -422,7 +489,7 @@ function AuthFormContent() {
               </div>
               <Button
                 type="submit"
-                disabled={loading || !email.trim() || !password}
+                disabled={busy || !email.trim() || !password}
                 className="h-10 w-full rounded-lg px-3 text-sm font-semibold"
               >
                 {loading ? "Signing in…" : "Sign in"}
@@ -435,7 +502,7 @@ function AuthFormContent() {
             aria-labelledby="tab-signup"
             hidden={mode !== "signup"}
           >
-            <form onSubmit={handleSignUp} className="mt-5 space-y-4">
+            <form onSubmit={handleSignUp} className="space-y-4">
               <div className="space-y-1.5">
                 <label
                   htmlFor="signup-display-name"
@@ -520,7 +587,7 @@ function AuthFormContent() {
               <Button
                 type="submit"
                 disabled={
-                  loading ||
+                  busy ||
                   !displayName.trim() ||
                   !email.trim() ||
                   password.length < MIN_PASSWORD_LENGTH
