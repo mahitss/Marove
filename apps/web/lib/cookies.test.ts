@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  clearOAuthPkceCookie,
   clearSessionCookie,
   isProduction,
+  readOAuthPkceCookie,
   readSessionCookie,
+  writeOAuthPkceCookie,
   writeSessionCookie,
 } from "./cookies.ts";
 
@@ -85,4 +88,32 @@ test("clearSessionCookie clears name/value/maxAge", () => {
   assert.equal(capturedOptions.httpOnly, true);
   assert.equal(capturedOptions.sameSite, "lax");
   assert.equal(capturedOptions.secure, isProduction());
+});
+
+test("write/read/clear OAuth PKCE cookie enforces safe flags and validates shape", () => {
+  const captured: [string, string, Record<string, unknown>][] = [];
+  const set = (name: string, value: string, options: Record<string, unknown>) => {
+    captured.push([name, value, options]);
+  };
+
+  writeOAuthPkceCookie(set, { codeVerifier: "verifier-123", next: "/room/TEST-1234" });
+  assert.equal(captured[0][0], "marove_oauth_pkce");
+  assert.equal(captured[0][2].httpOnly, true);
+  assert.equal(captured[0][2].sameSite, "lax");
+  assert.equal(captured[0][2].path, "/");
+  assert.equal(captured[0][2].secure, isProduction());
+  assert.equal(captured[0][2].maxAge, 600);
+
+  const parsed = readOAuthPkceCookie(() => captured[0][1]);
+  assert.deepEqual(parsed, {
+    codeVerifier: "verifier-123",
+    next: "/room/TEST-1234",
+  });
+  assert.equal(readOAuthPkceCookie(() => "not-json"), null);
+  assert.equal(readOAuthPkceCookie(() => JSON.stringify({ next: "/" })), null);
+
+  clearOAuthPkceCookie(set);
+  assert.equal(captured[1][0], "marove_oauth_pkce");
+  assert.equal(captured[1][1], "");
+  assert.equal(captured[1][2].maxAge, 0);
 });

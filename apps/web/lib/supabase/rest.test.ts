@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getProfile, signInWithPassword, signUpWithPassword } from "./rest.ts";
+import {
+  buildGoogleOAuthUrl,
+  exchangeOAuthCode,
+  getProfile,
+  signInWithPassword,
+  signUpWithPassword,
+} from "./rest.ts";
 
 test("getProfile maps PostgREST snake_case profile columns to camelCase", async (t) => {
   const previousUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -336,4 +342,77 @@ test("signInWithPassword returns user summary alongside session tokens", async (
     },
     user: { id: "user-42", email: "listener@example.com" },
   });
+});
+
+test("buildGoogleOAuthUrl constructs Supabase PKCE authorize URL", (t) => {
+  withSupabaseEnv(t);
+
+  const urlStr = buildGoogleOAuthUrl({
+    redirectTo: "https://marove.vercel.app/auth/callback",
+    codeChallenge: "challenge-abc",
+  });
+  assert.ok(urlStr);
+  const url = new URL(urlStr);
+  assert.equal(url.origin, "https://project-ref.supabase.co");
+  assert.equal(url.pathname, "/auth/v1/authorize");
+  assert.equal(url.searchParams.get("provider"), "google");
+  assert.equal(
+    url.searchParams.get("redirect_to"),
+    "https://marove.vercel.app/auth/callback",
+  );
+  assert.equal(url.searchParams.get("code_challenge"), "challenge-abc");
+  assert.equal(url.searchParams.get("code_challenge_method"), "s256");
+});
+
+test("exchangeOAuthCode exchanges PKCE code and handles error responses", async (t) => {
+  withSupabaseEnv(t);
+
+  let requestedUrl = "";
+  let sentBody: Record<string, unknown> = {};
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    requestedUrl = String(input);
+    sentBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        access_token: "oauth-access-token",
+        refresh_token: "oauth-refresh-token",
+        expires_in: 3600,
+        user: { id: "google-user-1", email: "google@example.com" },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  const ok = await exchangeOAuthCode({
+    authCode: "code-123",
+    codeVerifier: "verifier-456",
+  });
+  assert.equal(
+    requestedUrl,
+    "https://project-ref.supabase.co/auth/v1/token?grant_type=pkce",
+  );
+  assert.deepEqual(sentBody, {
+    auth_code: "code-123",
+    code_verifier: "verifier-456",
+  });
+  assert.deepEqual(ok, {
+    session: {
+      accessToken: "oauth-access-token",
+      refreshToken: "oauth-refresh-token",
+      expiresIn: 3600,
+    },
+    user: { id: "google-user-1", email: "google@example.com" },
+  });
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ error_code: "bad_oauth_callback", msg: "Invalid code" }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+
+  const err = await exchangeOAuthCode({
+    authCode: "bad-code",
+    codeVerifier: "verifier-456",
+  });
+  assert.deepEqual(err, { error: "bad_oauth_callback" });
 });

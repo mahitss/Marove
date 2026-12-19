@@ -73,6 +73,14 @@ function logoutEndpoint(): string | null {
   return `${base}/auth/v1/logout`;
 }
 
+function oauthAuthorizeEndpoint(): string | null {
+  const base = supabaseBaseUrl();
+  if (!base) {
+    return null;
+  }
+  return `${base}/auth/v1/authorize`;
+}
+
 function profilesEndpoint(): string | null {
   const base = supabaseBaseUrl();
   if (!base) {
@@ -324,6 +332,109 @@ export async function signUpWithPassword({
   } catch (error) {
     return {
       error: `supabase_sign_up_failed:${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/**
+ * Builds the Supabase Auth OAuth authorize URL for Google sign-in with PKCE.
+ * Returns null if Supabase is not configured.
+ */
+export function buildGoogleOAuthUrl({
+  redirectTo,
+  codeChallenge,
+}: {
+  redirectTo: string;
+  codeChallenge: string;
+}): string | null {
+  const endpoint = oauthAuthorizeEndpoint();
+  if (!endpoint) {
+    return null;
+  }
+  const url = new URL(endpoint);
+  url.searchParams.set("provider", "google");
+  url.searchParams.set("redirect_to", redirectTo);
+  url.searchParams.set("code_challenge", codeChallenge);
+  url.searchParams.set("code_challenge_method", "s256");
+  return url.toString();
+}
+
+/**
+ * Exchanges a Supabase OAuth PKCE authorization code and verifier for a
+ * session via POST /auth/v1/token?grant_type=pkce.
+ * Never exposes raw tokens to browser JavaScript.
+ */
+export async function exchangeOAuthCode({
+  authCode,
+  codeVerifier,
+}: {
+  authCode: string;
+  codeVerifier: string;
+}): Promise<
+  | { session: SupabaseSessionTokens; user?: SupabaseAuthUserSummary }
+  | { error: string }
+> {
+  const endpoint = tokenEndpoint();
+  if (!endpoint) {
+    return { error: "supabase_not_configured" };
+  }
+  try {
+    const response = await fetch(`${endpoint}?grant_type=pkce`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: supabaseAnonKey() ?? "",
+      },
+      body: JSON.stringify({
+        auth_code: authCode,
+        code_verifier: codeVerifier,
+      }),
+      cache: "no-store",
+    });
+    const payload = (await response.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user?: { id?: string; email?: string | null };
+      error?: string;
+      error_code?: string;
+      error_description?: string;
+      msg?: string;
+    };
+    const accessToken = payload.access_token;
+    const expiresInRaw = payload.expires_in;
+    if (!response.ok || !accessToken) {
+      return {
+        error:
+          payload.error_code ??
+          payload.error ??
+          payload.msg ??
+          payload.error_description ??
+          `supabase_oauth_exchange_failed:${response.status}`,
+      };
+    }
+    const user =
+      payload.user && typeof payload.user.id === "string" && payload.user.id
+        ? {
+            id: payload.user.id,
+            email:
+              typeof payload.user.email === "string" ? payload.user.email : null,
+          }
+        : undefined;
+    return {
+      session: {
+        accessToken,
+        refreshToken: payload.refresh_token ?? "",
+        expiresIn:
+          typeof expiresInRaw === "number" && Number.isFinite(expiresInRaw)
+            ? expiresInRaw
+            : 3600,
+      },
+      ...(user ? { user } : {}),
+    };
+  } catch (error) {
+    return {
+      error: `supabase_oauth_exchange_failed:${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }
