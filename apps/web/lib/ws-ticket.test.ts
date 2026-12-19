@@ -8,6 +8,7 @@ test("mapGoStatusToBff maps only 401/403 to client 401; other errors to 502", ()
   assert.equal(mapGoStatusToBff(401), 401);
   assert.equal(mapGoStatusToBff(403), 401);
   assert.equal(mapGoStatusToBff(500), 502);
+  assert.equal(mapGoStatusToBff(501), 502);
   assert.equal(mapGoStatusToBff(502), 502);
 });
 
