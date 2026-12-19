@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { notifyAuthChanged, type AuthChangedDetail } from "@/lib/auth-events";
 
 const SESSION_URL = "/api/auth/session";
 const LOGOUT_URL = "/api/auth/logout";
@@ -21,6 +22,24 @@ export function AuthButton() {
   const router = useRouter();
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  const lastAuthRef = useRef<AuthChangedDetail | null>(null);
+
+  const announceAuthChange = useCallback((detail: AuthChangedDetail) => {
+    const previous = lastAuthRef.current;
+    lastAuthRef.current = detail;
+    if (
+      previous &&
+      previous.authenticated === detail.authenticated &&
+      previous.userId === detail.userId
+    ) {
+      return;
+    }
+    // The first observed state is already handled by room mount fetching its
+    // own ticket; only later sign-in/sign-out changes need to notify rooms.
+    if (previous !== null) {
+      notifyAuthChanged(detail);
+    }
+  }, []);
 
   const fetchSession = useCallback(async () => {
     try {
@@ -34,12 +53,19 @@ export function AuthButton() {
       }
       const data = (await response.json()) as Session;
       setSession(data);
+      announceAuthChange({
+        authenticated: Boolean(data.authenticated),
+        userId:
+          data.authenticated && typeof data.userId === "string"
+            ? data.userId
+            : null,
+      });
     } catch {
       setSession(null);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [announceAuthChange]);
 
   useEffect(() => {
     async function init() {
@@ -74,8 +100,9 @@ export function AuthButton() {
     }
     setSession(null);
     setLoading(false);
+    announceAuthChange({ authenticated: false, userId: null });
     void router.refresh();
-  }, [router]);
+  }, [announceAuthChange, router]);
 
   if (loading) {
     return null;

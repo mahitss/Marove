@@ -1,9 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { subscribeAuthChanged } from "./auth-events";
 import { getSyncEnv } from "./env";
 import type { ClockCalibration } from "./ntp";
 import type { PlaybackAction, PlaybackState } from "./playback";
+import {
+  applyWsTicketResult,
+  fetchWsTicket,
+  wsTicketRetryDelayMs,
+  type RoomAuthMode,
+} from "./room-ticket";
 import { SyncClient } from "./sync-client";
 import type {
   ErrorMessage,
@@ -64,8 +71,6 @@ const INITIAL_SNAPSHOT: SyncRoomSnapshot = {
   platformRole: null,
 };
 
-const WS_TICKET_PATH = "/api/auth/ws-ticket";
-
 export type SyncRoomController = {
   snapshot: SyncRoomSnapshot;
   sendControl: (
@@ -116,6 +121,11 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
     }
 
     let currentClient: SyncClient | null = null;
+    let currentMode: RoomAuthMode = "none";
+    let authenticatedUserId: string | null = null;
+    let retryAttempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let ticketRequestId = 0;
 
     // Clear any prior room's state when switching rooms.
     Promise.resolve().then(() => {
@@ -124,25 +134,63 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       }
     });
 
-    async function init(): Promise<void> {
+    function clearRetryTimer(): void {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    }
+
+    async function refreshTicket(options?: {
+      forceReconnect?: boolean;
+    }): Promise<void> {
       if (disposed) {
         return;
       }
-      const ticket = await fetchTicket();
-      createClient(ticket ?? null);
+      clearRetryTimer();
+      const requestId = ticketRequestId + 1;
+      ticketRequestId = requestId;
+      const result = await fetchWsTicket();
+      if (disposed || requestId !== ticketRequestId) {
+        return;
+      }
+      const decision = applyWsTicketResult(currentMode, result, options);
+      currentMode = decision.mode;
+      if (decision.createClient) {
+        createClient(decision.createClient.ticket);
+      }
+      if (decision.retry) {
+        const attempt = retryAttempt;
+        retryAttempt += 1;
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void refreshTicket();
+        }, wsTicketRetryDelayMs(attempt));
+      } else {
+        retryAttempt = 0;
+      }
     }
 
     function createClient(ticket: string | null): void {
       if (disposed) {
         return;
       }
-      // Tear down any previous client (e.g. after an auth-required retry).
+      // Tear down any previous client (e.g. after an auth change or retry).
       if (currentClient) {
         currentClient.destroy();
         if (clientRef.current === currentClient) {
           clientRef.current = null;
         }
+        currentClient = null;
       }
+      authenticatedUserId = null;
+      setSnapshot((previous) => ({
+        ...previous,
+        authenticated: false,
+        userId: null,
+        displayName: null,
+        platformRole: null,
+      }));
       const client = new SyncClient({
         url: (env as { ok: true; syncUrl: string }).syncUrl,
         roomId: roomId!,
@@ -174,6 +222,9 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
           }));
         },
         onReady: (message: SessionReadyMessage) => {
+          authenticatedUserId = message.authenticated
+            ? (message.userId ?? null)
+            : null;
           setSnapshot((previous) => ({
             ...previous,
             authenticated: message.authenticated,
@@ -224,14 +275,27 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
         },
         onAuthRequired: () => {
           // The ticket was rejected or the server does not support auth yet.
-          // Re-fetch a fresh ticket; if the browser is unauthenticated, fall
-          // back to read-only guest mode.
+          // Drop the rejected client and mint a fresh ticket; if the browser
+          // is unauthenticated, fall back to read-only guest mode.
           setSnapshot((previous) => ({
             ...previous,
             status: "auth_required",
             authenticated: false,
+            userId: null,
+            displayName: null,
+            platformRole: null,
           }));
-          void handleAuthRequired();
+          currentMode = "none";
+          authenticatedUserId = null;
+          ticketRequestId += 1;
+          if (currentClient) {
+            currentClient.destroy();
+            if (clientRef.current === currentClient) {
+              clientRef.current = null;
+            }
+            currentClient = null;
+          }
+          void refreshTicket({ forceReconnect: true });
         },
       });
 
@@ -240,53 +304,59 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       client.start();
     }
 
-    async function fetchTicket(): Promise<string | null> {
-      try {
-        const response = await fetch(WS_TICKET_PATH, {
-          method: "POST",
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-        });
-        if (response.status === 401) {
-          return null; // unauthenticated → guest mode
-        }
-        if (!response.ok) {
-          return null; // sync service issue → guest mode
-        }
-        const payload = await response.json();
-        if (
-          payload &&
-          typeof payload === "object" &&
-          typeof (payload as { ticket?: unknown }).ticket === "string"
-        ) {
-          return (payload as { ticket: string }).ticket;
-        }
-        return null;
-      } catch {
-        return null; // network issue → guest mode
-      }
-    }
-
-    async function handleAuthRequired(): Promise<void> {
+    const unsubscribeAuth = subscribeAuthChanged((detail) => {
       if (disposed) {
         return;
       }
-      const ticket = await fetchTicket();
+      if (detail.authenticated) {
+        if (currentMode === "authenticated") {
+          if (
+            authenticatedUserId === null ||
+            authenticatedUserId === detail.userId
+          ) {
+            return;
+          }
+          void refreshTicket({ forceReconnect: true });
+          return;
+        }
+        void refreshTicket();
+        return;
+      }
+      if (currentMode === "guest" || currentMode === "none") {
+        return;
+      }
+      void refreshTicket();
+    });
+
+    const recheckTicketOnReturn = () => {
       if (disposed) {
         return;
       }
-      if (ticket === null) {
-        // Still unauthenticated → guest mode; recreate client without ticket.
-        createClient(null);
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState !== "visible"
+      ) {
         return;
       }
-      createClient(ticket);
-    }
+      if (currentMode === "guest") {
+        void refreshTicket();
+      }
+    };
+    const onVisibilityChange = () => {
+      recheckTicketOnReturn();
+    };
+    window.addEventListener("focus", recheckTicketOnReturn);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
-    init();
+    void refreshTicket();
 
     return () => {
       disposed = true;
+      ticketRequestId += 1;
+      clearRetryTimer();
+      unsubscribeAuth();
+      window.removeEventListener("focus", recheckTicketOnReturn);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (currentClient) {
         currentClient.destroy();
       }

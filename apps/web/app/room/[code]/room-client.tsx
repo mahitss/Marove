@@ -535,7 +535,6 @@ export function RoomClient({ code }: { code: string }) {
                   type="button"
                   variant="outline"
                   onClick={() => setMuted((prev) => !prev)}
-                  disabled={transportDisabledReason !== null}
                   title={muted ? "Unmute" : "Mute"}
                   className="h-10 rounded-lg border-neutral-300 px-3 text-sm font-semibold"
                 >
@@ -557,7 +556,6 @@ export function RoomClient({ code }: { code: string }) {
                   onChange={(event) => {
                     setVolume(Number(event.target.value));
                   }}
-                  disabled={transportDisabledReason !== null}
                   className="w-24 h-2 bg-neutral-200 rounded-lg appearance-none cursor-pointer accent-neutral-950 dark:bg-neutral-700 dark:accent-white disabled:cursor-not-allowed disabled:opacity-50"
                 />
                 <span
