@@ -5,6 +5,14 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { getSyncEnv } from "@/lib/env";
 import {
+  HEALTH_RETRY_DELAYS_MS,
+  HEALTH_SLOW_HINT_MS,
+  HEALTH_TIMEOUT_MS,
+  getHealthRetryDelayMs,
+  isRetryableHealthError,
+  isRetryableHealthStatus,
+} from "@/lib/health-check";
+import {
   clearLastRoom,
   isStandaloneDisplayMode,
   readLastRoom,
@@ -12,13 +20,8 @@ import {
 } from "@/lib/last-room";
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "@/lib/room-code";
 
-const HEALTH_TIMEOUT_MS = 45_000;
-const HEALTH_SLOW_HINT_MS = 4_000;
-const HEALTH_RETRY_DELAY_MS = 3_000;
-const HEALTH_MAX_ATTEMPTS = 3;
-
 type HealthState =
-  | { status: "checking"; waking?: boolean }
+  | { status: "checking"; waking?: boolean; retryAttempt?: number }
   | { status: "reachable"; latencyMs: number }
   | { status: "unreachable"; detail: string }
   | { status: "unconfigured"; detail: string };
@@ -92,12 +95,11 @@ export function HomeActions() {
         .then(async (response) => {
           if (!response.ok) {
             // Render Free returns transient 502/503/504 while waking from sleep.
+            const nextDelay = getHealthRetryDelayMs(attempt);
             if (
-              (response.status === 502 ||
-                response.status === 503 ||
-                response.status === 504) &&
-              attempt < HEALTH_MAX_ATTEMPTS &&
-              performance.now() + HEALTH_RETRY_DELAY_MS < deadlineAt
+              isRetryableHealthStatus(response.status) &&
+              nextDelay !== null &&
+              performance.now() + nextDelay < deadlineAt
             ) {
               throw new Error(`retry:${response.status}`);
             }
@@ -123,23 +125,19 @@ export function HomeActions() {
           const isAbort =
             error instanceof DOMException && error.name === "AbortError";
           const message = error instanceof Error ? error.message : "";
-          const isTransientNetworkError =
-            !isAbort &&
-            (message.startsWith("retry:") ||
-              error instanceof TypeError ||
-              message === "Failed to fetch");
+          const nextDelay = getHealthRetryDelayMs(attempt);
 
           if (
-            isTransientNetworkError &&
-            attempt < HEALTH_MAX_ATTEMPTS &&
-            performance.now() + HEALTH_RETRY_DELAY_MS < deadlineAt
+            isRetryableHealthError(error) &&
+            nextDelay !== null &&
+            performance.now() + nextDelay < deadlineAt
           ) {
-            setHealth({ status: "checking", waking: true });
+            setHealth({ status: "checking", waking: true, retryAttempt: attempt });
             retryTimer = window.setTimeout(() => {
               if (!cancelled) {
                 runCheck(attempt + 1);
               }
-            }, HEALTH_RETRY_DELAY_MS);
+            }, nextDelay);
             return;
           }
 
@@ -205,7 +203,7 @@ export function HomeActions() {
   const statusLine =
     health.status === "checking"
       ? health.waking
-        ? "Waking sync server…"
+        ? "Waking up sync server..."
         : "Checking sync server…"
       : health.status === "reachable"
         ? `Sync server reachable · ${health.latencyMs} ms`
@@ -216,7 +214,9 @@ export function HomeActions() {
   const statusDetail =
     health.status === "checking"
       ? health.waking
-        ? "The sync server may be waking from sleep (cold starts can take 30–60s)."
+        ? health.retryAttempt
+          ? `The sync server is waking from sleep (cold starts can take 30–60s). Retrying (${health.retryAttempt}/${HEALTH_RETRY_DELAYS_MS.length})…`
+          : "The sync server may be waking from sleep (cold starts can take 30–60s)."
         : "Waiting for GET /healthz to respond."
       : health.status === "reachable"
         ? 'GET /healthz returned {"status":"ok"}.'
