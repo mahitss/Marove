@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { AuthButton } from "@/components/auth-button";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 type Session = {
@@ -633,6 +634,7 @@ function AdminShell({ title, children }: { title: string; children: React.ReactN
           </span>
         </Link>
         <ThemeToggle />
+        <AuthButton />
         <span className="text-xs font-medium uppercase tracking-[0.18em] text-neutral-500">
           {title}
         </span>

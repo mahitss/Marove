@@ -81,8 +81,21 @@ Run the Go sync server and the Next.js web app in two terminals:
 $env:APP_ENV = 'development'
 $env:ALLOWED_ORIGINS = 'http://localhost:3000'
 $env:PORT = '8080'
+
+# Required for signed-in rooms (WS tickets) and the admin API. Set these from
+# your untracked local environment; never commit credentials.
+# Without DATABASE_URL the server starts in DB-less ephemeral mode (`db=false`),
+# POST /v1/auth/ws-ticket returns 501 "endpoint not configured", and the web
+# room falls back to guest read-only even when the browser is signed in.
+$env:DATABASE_URL = '<Supabase Postgres runtime connection string>'
+$env:SUPABASE_JWKS_URL = 'https://<project-ref>.supabase.co/auth/v1/.well-known/jwks.json'
+$env:SUPABASE_JWT_AUDIENCE = 'authenticated'
+$env:SUPABASE_JWT_ISSUER = 'https://<project-ref>.supabase.co/auth/v1'
+
 go run ./cmd/marove
 ```
+
+Check the startup log: it must report `db=true`. If it reports `db=false`, the auth configuration above is missing.
 
 ```powershell
 # Terminal 2 — from C:\dev\marove\apps\web

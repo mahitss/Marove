@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRef, useEffect, useState, type FormEvent } from "react";
 import { BrandMark } from "@/components/brand-mark";
+import { AuthButton } from "@/components/auth-button";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {
@@ -386,6 +387,7 @@ export function RoomClient({ code }: { code: string }) {
             {normalizedCode}
           </span>
           <ThemeToggle />
+          <AuthButton />
           <Link
             href="/"
             className="rounded-md text-xs font-medium text-neutral-600 underline decoration-neutral-300 underline-offset-4 transition-colors hover:text-neutral-950 hover:decoration-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950"
