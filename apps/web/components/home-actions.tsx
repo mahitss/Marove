@@ -6,10 +6,13 @@ import { Button } from "@/components/ui/button";
 import { getSyncEnv } from "@/lib/env";
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "@/lib/room-code";
 
-const HEALTH_TIMEOUT_MS = 5000;
+const HEALTH_TIMEOUT_MS = 45_000;
+const HEALTH_SLOW_HINT_MS = 4_000;
+const HEALTH_RETRY_DELAY_MS = 3_000;
+const HEALTH_MAX_ATTEMPTS = 3;
 
 type HealthState =
-  | { status: "checking" }
+  | { status: "checking"; waking?: boolean }
   | { status: "reachable"; latencyMs: number }
   | { status: "unreachable"; detail: string }
   | { status: "unconfigured"; detail: string };
@@ -43,51 +46,102 @@ export function HomeActions() {
       };
     }
 
+    const healthUrl = env.healthUrl;
     const startedAt = performance.now();
+    const deadlineAt = startedAt + HEALTH_TIMEOUT_MS;
+    const slowTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        setHealth((current) =>
+          current.status === "checking" ? { status: "checking", waking: true } : current,
+        );
+      }
+    }, HEALTH_SLOW_HINT_MS);
     const timeout = window.setTimeout(() => {
       controller.abort();
     }, HEALTH_TIMEOUT_MS);
+    let retryTimer: number | undefined;
 
-    fetch(env.healthUrl, {
-      method: "GET",
-      cache: "no-store",
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-    })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(`Health check returned HTTP ${response.status}.`);
-        }
-        const payload: unknown = await response.json();
-        if (!isRecord(payload) || payload.status !== "ok") {
-          throw new Error("Health check returned an unexpected response.");
-        }
-        if (!cancelled) {
-          setHealth({
-            status: "reachable",
-            latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
-          });
-        }
+    function runCheck(attempt: number) {
+      fetch(healthUrl, {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal,
+        headers: { Accept: "application/json" },
       })
-      .catch((error: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        const detail =
-          error instanceof DOMException && error.name === "AbortError"
-            ? "The health check timed out."
-            : error instanceof Error
+        .then(async (response) => {
+          if (!response.ok) {
+            // Render Free returns transient 502/503/504 while waking from sleep.
+            if (
+              (response.status === 502 ||
+                response.status === 503 ||
+                response.status === 504) &&
+              attempt < HEALTH_MAX_ATTEMPTS &&
+              performance.now() + HEALTH_RETRY_DELAY_MS < deadlineAt
+            ) {
+              throw new Error(`retry:${response.status}`);
+            }
+            throw new Error(`Health check returned HTTP ${response.status}.`);
+          }
+          const payload: unknown = await response.json();
+          if (!isRecord(payload) || payload.status !== "ok") {
+            throw new Error("Health check returned an unexpected response.");
+          }
+          if (!cancelled) {
+            window.clearTimeout(slowTimer);
+            window.clearTimeout(timeout);
+            setHealth({
+              status: "reachable",
+              latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          if (cancelled) {
+            return;
+          }
+          const isAbort =
+            error instanceof DOMException && error.name === "AbortError";
+          const message = error instanceof Error ? error.message : "";
+          const isTransientNetworkError =
+            !isAbort &&
+            (message.startsWith("retry:") ||
+              error instanceof TypeError ||
+              message === "Failed to fetch");
+
+          if (
+            isTransientNetworkError &&
+            attempt < HEALTH_MAX_ATTEMPTS &&
+            performance.now() + HEALTH_RETRY_DELAY_MS < deadlineAt
+          ) {
+            setHealth({ status: "checking", waking: true });
+            retryTimer = window.setTimeout(() => {
+              if (!cancelled) {
+                runCheck(attempt + 1);
+              }
+            }, HEALTH_RETRY_DELAY_MS);
+            return;
+          }
+
+          window.clearTimeout(slowTimer);
+          window.clearTimeout(timeout);
+          const detail = isAbort
+            ? "The health check timed out while waiting for the sync server."
+            : error instanceof Error && !message.startsWith("retry:")
               ? error.message
               : "The sync server could not be reached.";
-        setHealth({ status: "unreachable", detail });
-      })
-      .finally(() => {
-        window.clearTimeout(timeout);
-      });
+          setHealth({ status: "unreachable", detail });
+        });
+    }
+
+    runCheck(1);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(slowTimer);
       window.clearTimeout(timeout);
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+      }
       controller.abort();
     };
   }, [refreshCount]);
@@ -129,7 +183,9 @@ export function HomeActions() {
 
   const statusLine =
     health.status === "checking"
-      ? "Checking sync server…"
+      ? health.waking
+        ? "Waking sync server…"
+        : "Checking sync server…"
       : health.status === "reachable"
         ? `Sync server reachable · ${health.latencyMs} ms`
         : health.status === "unreachable"
@@ -138,11 +194,13 @@ export function HomeActions() {
 
   const statusDetail =
     health.status === "checking"
-      ? "Waiting for GET /healthz to respond."
+      ? health.waking
+        ? "The sync server may be waking from sleep (cold starts can take 30–60s)."
+        : "Waiting for GET /healthz to respond."
       : health.status === "reachable"
         ? 'GET /healthz returned {"status":"ok"}.'
         : health.status === "unreachable"
-          ? `${health.detail} Start the Go sync server and confirm NEXT_PUBLIC_SYNC_URL points at it.`
+          ? `${health.detail} Wait a moment and click Re-check if the server is waking from sleep, and confirm NEXT_PUBLIC_SYNC_URL points at it.`
           : health.detail;
 
   return (

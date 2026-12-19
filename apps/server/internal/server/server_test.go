@@ -159,6 +159,48 @@ func TestHealthzEchoesOnlyAllowlistedOriginsForCORS(t *testing.T) {
 	}
 }
 
+func TestHealthzOptionsPreflightPolicy(t *testing.T) {
+	env := newTestServerEnv(t, true, allowedOrigin)
+
+	for _, tc := range []struct {
+		name       string
+		origin     string
+		wantStatus int
+		wantACAO   string
+	}{
+		{name: "allowed origin", origin: allowedOrigin, wantStatus: http.StatusNoContent, wantACAO: allowedOrigin},
+		{name: "disallowed origin", origin: "https://evil.example", wantStatus: http.StatusForbidden, wantACAO: ""},
+		{name: "missing origin", origin: "", wantStatus: http.StatusForbidden, wantACAO: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodOptions, env.httpBase+"/healthz", nil)
+			if err != nil {
+				t.Fatalf("build OPTIONS request: %v", err)
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+				req.Header.Set("Access-Control-Request-Method", "GET")
+			}
+			resp, err := env.httpSrv.Client().Do(req)
+			if err != nil {
+				t.Fatalf("OPTIONS /healthz: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.wantStatus)
+			}
+			if got := resp.Header.Get("Access-Control-Allow-Origin"); got != tc.wantACAO {
+				t.Fatalf("Access-Control-Allow-Origin = %q, want %q", got, tc.wantACAO)
+			}
+			if tc.wantACAO != "" {
+				if got := resp.Header.Get("Access-Control-Allow-Methods"); !strings.Contains(got, "GET") {
+					t.Fatalf("Access-Control-Allow-Methods = %q, want GET", got)
+				}
+			}
+		})
+	}
+}
+
 func TestHealthzRejectsUnsupportedMethods(t *testing.T) {
 	env := newTestServerEnv(t, false, "http://localhost:3000")
 

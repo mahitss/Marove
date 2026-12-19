@@ -49,6 +49,7 @@ func New(policy *security.Policy, h *hub.Hub, logger *slog.Logger, auth *auth.Ti
 	s := &Server{policy: policy, hub: h, auth: auth, admin: admin, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("OPTIONS /healthz", s.handleHealthzOptions)
 	mux.Handle("GET /ws", policy.Middleware(http.HandlerFunc(s.handleWS)))
 	if auth != nil {
 		mux.Handle("POST /v1/auth/ws-ticket", http.HandlerFunc(auth.ServeHTTP))
@@ -86,6 +87,20 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, healthzBody)
+}
+
+func (s *Server) handleHealthzOptions(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if origins := r.Header.Values("Origin"); len(origins) == 1 && s.policy.IsAllowed(origins[0]) {
+		w.Header().Set("Access-Control-Allow-Origin", origins[0])
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Accept, Cache-Control, Pragma")
+		w.Header().Add("Vary", "Origin")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.WriteHeader(http.StatusForbidden)
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
