@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { BrandMark } from "@/components/brand-mark";
+import { AuthButton } from "@/components/auth-button";
 import { HomeActions } from "@/components/home-actions";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -25,6 +26,7 @@ export default function HomePage() {
           </span>
         </Link>
         <ThemeToggle />
+        <AuthButton />
         <p className="hidden text-xs font-medium uppercase tracking-[0.18em] text-neutral-500 sm:block">
           M002.1 · Live sync room
         </p>
