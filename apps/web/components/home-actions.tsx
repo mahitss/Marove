@@ -16,6 +16,8 @@ import {
   clearLastRoom,
   isStandaloneDisplayMode,
   readLastRoom,
+  saveLastRoom,
+  shouldAutoResumeLastRoom,
   type LastRoomState,
 } from "@/lib/last-room";
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "@/lib/room-code";
@@ -43,8 +45,10 @@ export function HomeActions() {
     if (!saved) {
       return;
     }
-    if (isStandaloneDisplayMode()) {
-      router.replace(`/room/${saved.roomCode}`);
+    const search =
+      typeof window !== "undefined" ? window.location.search : "";
+    if (shouldAutoResumeLastRoom(search, isStandaloneDisplayMode())) {
+      router.replace(saved.path);
       return;
     }
     Promise.resolve().then(() => {
@@ -168,6 +172,7 @@ export function HomeActions() {
 
   function handleCreateRoom() {
     const code = generateRoomCode();
+    saveLastRoom({ roomCode: code });
     router.push(`/room/${code}`);
   }
 
@@ -191,6 +196,7 @@ export function HomeActions() {
       return;
     }
     setJoinError(null);
+    saveLastRoom({ roomCode: normalized });
     router.push(`/room/${normalized}`);
   }
 
@@ -248,7 +254,7 @@ export function HomeActions() {
             <Button
               type="button"
               size="sm"
-              onClick={() => router.push(`/room/${lastRoom.roomCode}`)}
+              onClick={() => router.push(lastRoom.path)}
               className="rounded-full px-4 text-xs font-semibold"
             >
               Resume room

@@ -9,10 +9,37 @@ export type RoomPanelTab = "queue" | "listeners";
 
 export type LastRoomState = {
   roomCode: string;
+  path: string;
   activeTab: RoomPanelTab;
   videoId?: string;
   updatedAt: number;
 };
+
+/** Builds the canonical room route path from a validated room code. */
+export function buildRoomPath(roomCode: string): string {
+  return `/room/${roomCode}`;
+}
+
+/**
+ * Determines whether landing on `/` should auto-redirect to the saved room.
+ * Auto-resumes on cold starts and reloads (in both standalone PWA mode and
+ * browser tabs) unless the user explicitly navigated to `/?home=1`.
+ */
+export function shouldAutoResumeLastRoom(
+  search: string = "",
+  _standalone: boolean = false,
+): boolean {
+  void _standalone;
+  try {
+    const params = new URLSearchParams(search);
+    if (params.get("home") === "1") {
+      return false;
+    }
+  } catch {
+    // Ignore malformed query strings and allow auto-resume.
+  }
+  return true;
+}
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -72,6 +99,7 @@ export function readLastRoom(
         : undefined;
     return {
       roomCode,
+      path: buildRoomPath(roomCode),
       activeTab,
       ...(videoId ? { videoId } : {}),
       updatedAt,
@@ -109,6 +137,7 @@ export function saveLastRoom(
       : undefined;
   const payload: LastRoomState = {
     roomCode,
+    path: buildRoomPath(roomCode),
     activeTab,
     ...(videoId ? { videoId } : {}),
     updatedAt:

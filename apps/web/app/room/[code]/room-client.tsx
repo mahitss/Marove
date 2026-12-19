@@ -182,11 +182,28 @@ export function RoomClient({ code }: { code: string }) {
     if (!validCode || lastRoomHydratedRef.current !== normalizedCode) {
       return;
     }
-    saveLastRoom({
-      roomCode: normalizedCode,
-      activeTab,
-      videoId: persistedVideoId,
-    });
+    const persist = () => {
+      saveLastRoom({
+        roomCode: normalizedCode,
+        activeTab,
+        videoId: persistedVideoId,
+      });
+    };
+    persist();
+    const onVisibilityChange = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        persist();
+      }
+    };
+    window.addEventListener("pagehide", persist);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("pagehide", persist);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [validCode, normalizedCode, activeTab, persistedVideoId]);
 
   const activeVideoId =
@@ -523,7 +540,7 @@ export function RoomClient({ code }: { code: string }) {
     <main className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col px-6 sm:px-10 lg:px-12">
       <header className="flex flex-wrap items-center justify-between gap-4 py-8">
         <Link
-          href="/"
+          href="/?home=1"
           aria-label="MAROVE home"
           className="inline-flex items-center gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-neutral-950"
         >

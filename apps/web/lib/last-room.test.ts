@@ -7,6 +7,7 @@ import {
   clearLastRoom,
   readLastRoom,
   saveLastRoom,
+  shouldAutoResumeLastRoom,
 } from "./last-room.ts";
 
 function makeMemoryStorage() {
@@ -40,6 +41,7 @@ test("saveLastRoom and readLastRoom round-trip validated state", () => {
   );
   assert.deepEqual(readLastRoom(storage, now + 1000), {
     roomCode: "ABCD-EFGH",
+    path: "/room/ABCD-EFGH",
     activeTab: "listeners",
     videoId: "dQw4w9WgXcQ",
     updatedAt: now,
@@ -62,6 +64,7 @@ test("saveLastRoom drops invalid video IDs and rejects invalid room codes", () =
   );
   assert.deepEqual(readLastRoom(storage, now), {
     roomCode: "ROOM-1",
+    path: "/room/ROOM-1",
     activeTab: "queue",
     updatedAt: now,
   });
@@ -85,4 +88,27 @@ test("clearLastRoom removes persisted room state", () => {
   saveLastRoom({ roomCode: "ROOM-1", updatedAt: now }, storage);
   clearLastRoom(storage);
   assert.equal(readLastRoom(storage, now), null);
+});
+
+test("shouldAutoResumeLastRoom auto-redirects unless explicitly viewing home", () => {
+  assert.equal(shouldAutoResumeLastRoom("", true), true);
+  assert.equal(shouldAutoResumeLastRoom("", false), true);
+  assert.equal(shouldAutoResumeLastRoom("?utm=pwa", false), true);
+  assert.equal(shouldAutoResumeLastRoom("?home=1", true), false);
+  assert.equal(shouldAutoResumeLastRoom("?home=1", false), false);
+});
+
+test("readLastRoom stays backward compatible with legacy entries lacking path", () => {
+  const storage = makeMemoryStorage();
+  const now = 1_700_000_000_000;
+  storage.setItem(
+    LAST_ROOM_STORAGE_KEY,
+    JSON.stringify({ roomCode: "old-room", activeTab: "queue", updatedAt: now }),
+  );
+  assert.deepEqual(readLastRoom(storage, now), {
+    roomCode: "OLD-ROOM",
+    path: "/room/OLD-ROOM",
+    activeTab: "queue",
+    updatedAt: now,
+  });
 });
