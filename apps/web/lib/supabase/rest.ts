@@ -57,6 +57,14 @@ function tokenEndpoint(): string | null {
   return `${base}/auth/v1/token`;
 }
 
+function signupEndpoint(): string | null {
+  const base = supabaseBaseUrl();
+  if (!base) {
+    return null;
+  }
+  return `${base}/auth/v1/signup`;
+}
+
 function logoutEndpoint(): string | null {
   const base = supabaseBaseUrl();
   if (!base) {
@@ -120,6 +128,17 @@ export async function verifySupabaseUser(
   }
 }
 
+export interface SupabaseSessionTokens {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+}
+
+export interface SupabaseAuthUserSummary {
+  id: string;
+  email: string | null;
+}
+
 /**
  * Signs in with email + password via Supabase's password grant endpoint.
  * Returns session tokens on success; the caller is responsible for storing
@@ -128,7 +147,10 @@ export async function verifySupabaseUser(
 export async function signInWithPassword(
   email: string,
   password: string,
-): Promise<{ session: { accessToken: string; refreshToken: string; expiresIn: number } } | { error: string }> {
+): Promise<
+  | { session: SupabaseSessionTokens; user?: SupabaseAuthUserSummary }
+  | { error: string }
+> {
   const endpoint = tokenEndpoint();
   if (!endpoint) {
     return { error: "supabase_not_configured" };
@@ -147,7 +169,9 @@ export async function signInWithPassword(
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
+      user?: { id?: string; email?: string | null };
       error?: string;
+      error_code?: string;
       error_description?: string;
       msg?: string;
     };
@@ -155,9 +179,21 @@ export async function signInWithPassword(
     const expiresInRaw = payload.expires_in;
     if (!accessToken) {
       return {
-        error: payload.error ?? payload.msg ?? `supabase_sign_in_failed:${response.status}`,
+        error:
+          payload.error_code ??
+          payload.error ??
+          payload.msg ??
+          `supabase_sign_in_failed:${response.status}`,
       };
     }
+    const user =
+      payload.user && typeof payload.user.id === "string" && payload.user.id
+        ? {
+            id: payload.user.id,
+            email:
+              typeof payload.user.email === "string" ? payload.user.email : null,
+          }
+        : undefined;
     return {
       session: {
         accessToken,
@@ -167,10 +203,127 @@ export async function signInWithPassword(
             ? expiresInRaw
             : 3600,
       },
+      ...(user ? { user } : {}),
     };
   } catch (error) {
     return {
       error: `supabase_sign_in_failed:${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/**
+ * Registers a new user via Supabase Auth's public /auth/v1/signup endpoint.
+ * Stores displayName in user metadata (`display_name` and `full_name`).
+ *
+ * When email confirmation is disabled, Supabase returns an active session
+ * (`access_token`); when confirmation is enabled, `session` is `null` and
+ * the caller should prompt the user to confirm their email address.
+ * Never exposes raw tokens to browser JavaScript.
+ */
+export async function signUpWithPassword({
+  email,
+  password,
+  displayName,
+}: {
+  email: string;
+  password: string;
+  displayName: string;
+}): Promise<
+  | { session: SupabaseSessionTokens | null; user?: SupabaseAuthUserSummary }
+  | { error: string }
+> {
+  const endpoint = signupEndpoint();
+  if (!endpoint) {
+    return { error: "supabase_not_configured" };
+  }
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: supabaseAnonKey() ?? "",
+      },
+      body: JSON.stringify({
+        email,
+        password,
+        data: {
+          display_name: displayName,
+          full_name: displayName,
+        },
+      }),
+      cache: "no-store",
+    });
+    const payload = (await response.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      id?: string;
+      email?: string | null;
+      user?: { id?: string; email?: string | null } | null;
+      session?: {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+      } | null;
+      error?: string;
+      error_code?: string;
+      error_description?: string;
+      msg?: string;
+    };
+
+    if (!response.ok) {
+      return {
+        error:
+          payload.error_code ??
+          payload.error ??
+          payload.msg ??
+          payload.error_description ??
+          `supabase_sign_up_failed:${response.status}`,
+      };
+    }
+
+    const sessionSource = payload.session ?? payload;
+    const accessToken =
+      typeof sessionSource?.access_token === "string" &&
+      sessionSource.access_token.length > 0
+        ? sessionSource.access_token
+        : null;
+    const expiresInRaw = sessionSource?.expires_in;
+
+    const rawUser = payload.user ?? (payload.id ? payload : null);
+    const user =
+      rawUser && typeof rawUser.id === "string" && rawUser.id
+        ? {
+            id: rawUser.id,
+            email: typeof rawUser.email === "string" ? rawUser.email : null,
+          }
+        : undefined;
+
+    if (!accessToken) {
+      return {
+        session: null,
+        ...(user ? { user } : {}),
+      };
+    }
+
+    return {
+      session: {
+        accessToken,
+        refreshToken:
+          typeof sessionSource?.refresh_token === "string"
+            ? sessionSource.refresh_token
+            : "",
+        expiresIn:
+          typeof expiresInRaw === "number" && Number.isFinite(expiresInRaw)
+            ? expiresInRaw
+            : 3600,
+      },
+      ...(user ? { user } : {}),
+    };
+  } catch (error) {
+    return {
+      error: `supabase_sign_up_failed:${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }
