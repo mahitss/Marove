@@ -30,6 +30,11 @@ import {
   updateMediaSessionMetadata,
   updateMediaSessionPlaybackState,
 } from "@/lib/media-session";
+import {
+  clearLastRoom,
+  readLastRoom,
+  saveLastRoom,
+} from "@/lib/last-room";
 
 const DRIFT_TOLERANCE_MS = Math.round(DRIFT_THRESHOLD_SECONDS * 1000);
 
@@ -136,6 +141,53 @@ export function RoomClient({ code }: { code: string }) {
   useEffect(() => {
     setStoredAudio({ volume, muted });
   }, [volume, muted]);
+
+  const persistedVideoId =
+    snapshot.playback?.videoId && isValidYouTubeVideoId(snapshot.playback.videoId)
+      ? snapshot.playback.videoId
+      : undefined;
+  const lastRoomHydratedRef = useRef<string | null>(null);
+
+  // Restore last active UI tab for this room after client mount (avoids SSR mismatch),
+  // and only start writing updates after restoration completes so mount doesn't
+  // overwrite the saved tab back to "queue".
+  useEffect(() => {
+    if (!validCode) {
+      return;
+    }
+    const saved = readLastRoom();
+    const restoredTab =
+      saved && saved.roomCode === normalizedCode && saved.activeTab === "listeners"
+        ? "listeners"
+        : "queue";
+    if (restoredTab === "listeners") {
+      Promise.resolve().then(() => {
+        setActiveTab("listeners");
+        lastRoomHydratedRef.current = normalizedCode;
+      });
+    } else {
+      lastRoomHydratedRef.current = normalizedCode;
+      saveLastRoom({
+        roomCode: normalizedCode,
+        activeTab: "queue",
+        videoId: persistedVideoId,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [validCode, normalizedCode]);
+
+  // Continuously persist active room and basic UI state so OS kills / PWA cold
+  // restarts can resume back into this room.
+  useEffect(() => {
+    if (!validCode || lastRoomHydratedRef.current !== normalizedCode) {
+      return;
+    }
+    saveLastRoom({
+      roomCode: normalizedCode,
+      activeTab,
+      videoId: persistedVideoId,
+    });
+  }, [validCode, normalizedCode, activeTab, persistedVideoId]);
 
   const activeVideoId =
     snapshot.playback?.videoId && isValidYouTubeVideoId(snapshot.playback.videoId)
@@ -494,6 +546,7 @@ export function RoomClient({ code }: { code: string }) {
           <AuthButton />
           <Link
             href="/"
+            onClick={() => clearLastRoom()}
             className="rounded-md text-xs font-medium text-neutral-600 underline decoration-neutral-300 underline-offset-4 transition-colors hover:text-neutral-950 hover:decoration-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950"
           >
             Leave room

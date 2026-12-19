@@ -4,6 +4,12 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { getSyncEnv } from "@/lib/env";
+import {
+  clearLastRoom,
+  isStandaloneDisplayMode,
+  readLastRoom,
+  type LastRoomState,
+} from "@/lib/last-room";
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "@/lib/room-code";
 
 const HEALTH_TIMEOUT_MS = 45_000;
@@ -27,6 +33,21 @@ export function HomeActions() {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthState>({ status: "checking" });
   const [refreshCount, setRefreshCount] = useState(0);
+  const [lastRoom, setLastRoom] = useState<LastRoomState | null>(null);
+
+  useEffect(() => {
+    const saved = readLastRoom();
+    if (!saved) {
+      return;
+    }
+    if (isStandaloneDisplayMode()) {
+      router.replace(`/room/${saved.roomCode}`);
+      return;
+    }
+    Promise.resolve().then(() => {
+      setLastRoom(saved);
+    });
+  }, [router]);
 
   useEffect(() => {
     let cancelled = false;
@@ -205,6 +226,45 @@ export function HomeActions() {
 
   return (
     <div className="mt-10 max-w-3xl space-y-5">
+      {lastRoom && (
+        <div
+          role="region"
+          aria-label="Resume last room"
+          className="flex flex-col gap-3 rounded-2xl border border-neutral-300 bg-white p-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-neutral-950">
+              Resume room{" "}
+              <span className="font-mono tracking-wide">
+                {lastRoom.roomCode}
+              </span>
+            </p>
+            <p className="mt-0.5 text-xs text-neutral-500">
+              Pick up where you left off and resync with the room.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => router.push(`/room/${lastRoom.roomCode}`)}
+              className="rounded-full px-4 text-xs font-semibold"
+            >
+              Resume room
+            </Button>
+            <button
+              type="button"
+              onClick={() => {
+                clearLastRoom();
+                setLastRoom(null);
+              }}
+              className="rounded-full px-2.5 py-1 text-xs font-medium text-neutral-500 underline decoration-neutral-300 underline-offset-4 hover:text-neutral-950 hover:decoration-neutral-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-950"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       <div
         role="status"
         aria-live="polite"
