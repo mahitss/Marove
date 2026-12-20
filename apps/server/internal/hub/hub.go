@@ -45,7 +45,7 @@ const (
 	// DefaultHostDisconnectGrace is how long the current host role is reserved
 	// after the host's WebSocket disconnects before transferring host to another
 	// connected authenticated member. Prevents host flapping on mobile networks.
-	DefaultHostDisconnectGrace = 45 * time.Second
+	DefaultHostDisconnectGrace = 120 * time.Second
 	// DefaultPingInterval is how often the hub sends WebSocket pings to detect
 	// half-open / dead mobile or browser sockets promptly.
 	DefaultPingInterval = 12 * time.Second

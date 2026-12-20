@@ -943,6 +943,48 @@ func TestHostDisconnectPromotesRemainingMember(t *testing.T) {
 	waitForCounts(t, env.hub, 0, 0)
 }
 
+func TestHostExplicitLeaveTransfersImmediately(t *testing.T) {
+	ticketStore := auth.NewTicketStore()
+	env := newTestHubEnv(
+		t,
+		WithTicketStore(ticketStore),
+		WithRoomEvictGrace(500*time.Millisecond),
+		WithHostDisconnectGrace(120*time.Second),
+	)
+	const roomID = "room-explicit-leave"
+
+	host := dialHubClient(t, env)
+	listener := dialHubClient(t, env)
+	authenticateHubClient(t, ticketStore, host, "host-user")
+	authenticateHubClient(t, ticketStore, listener, "listener-user")
+
+	joinRoom(t, host.conn, roomID)
+	joinRoom(t, listener.conn, roomID)
+	var drain RoomStateMessage
+	readHubMessage(t, host.conn, &drain) // listener join
+
+	writeHubMessage(t, host.conn, map[string]any{
+		"type":   TypeRoomLeave,
+		"roomId": roomID,
+	})
+	var left RoomLeftMessage
+	if msgType := readHubMessage(t, host.conn, &left); msgType != TypeRoomLeft {
+		t.Fatalf("host leave ack type = %q, want %q", msgType, TypeRoomLeft)
+	}
+
+	var promoted RoomStateMessage
+	if msgType := readHubMessage(t, listener.conn, &promoted); msgType != TypeRoomState {
+		t.Fatalf("listener room:state after explicit host leave = %q, want %q", msgType, TypeRoomState)
+	}
+	if promoted.HostID != listener.id {
+		t.Fatalf("promoted hostId = %q, want %q immediately on explicit leave", promoted.HostID, listener.id)
+	}
+
+	closeClientGracefully(t, host)
+	closeClientGracefully(t, listener)
+	waitForCounts(t, env.hub, 0, 0)
+}
+
 func TestOversizedMessageClosedAndCleanedUp(t *testing.T) {
 	env := newTestHubEnv(t, WithRoomEvictGrace(100*time.Millisecond))
 	client := dialHubClient(t, env)
