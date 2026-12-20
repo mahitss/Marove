@@ -96,6 +96,35 @@ export function validatePlaylistItemInput(raw: {
   };
 }
 
+async function readSupabaseErrorMessage(
+  response: Response,
+  fallback: string,
+): Promise<string> {
+  try {
+    const raw = (await response.json()) as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof raw.message === "string" && raw.message.trim().length > 0) {
+      parts.push(raw.message.trim());
+    }
+    if (typeof raw.details === "string" && raw.details.trim().length > 0) {
+      parts.push(raw.details.trim());
+    }
+    if (typeof raw.hint === "string" && raw.hint.trim().length > 0) {
+      parts.push(raw.hint.trim());
+    }
+    if (parts.length > 0) {
+      const code =
+        typeof raw.code === "string" && raw.code.trim().length > 0
+          ? ` (${raw.code.trim()})`
+          : "";
+      return `${parts.join(" — ")}${code}`;
+    }
+  } catch {
+    // Fall back to generic error code when body is not JSON.
+  }
+  return fallback;
+}
+
 function resolveBase(options: PlaylistRequestOptions): string | null {
   const base = (options.baseUrl ?? supabaseBaseUrl())?.replace(/\/$/, "");
   return base || null;
@@ -190,7 +219,10 @@ export async function listUserPlaylists(
     return { error: "playlists_fetch_failed", status: 502 };
   }
   if (!response.ok) {
-    return { error: "playlists_fetch_failed", status: response.status >= 500 ? 502 : response.status };
+    return {
+      error: await readSupabaseErrorMessage(response, "playlists_fetch_failed"),
+      status: response.status >= 500 ? 502 : response.status,
+    };
   }
   const rows = (await response.json()) as unknown;
   if (!Array.isArray(rows)) {
@@ -235,7 +267,10 @@ export async function getUserPlaylistById(
     return { error: "playlist_fetch_failed", status: 502 };
   }
   if (!response.ok) {
-    return { error: "playlist_fetch_failed", status: response.status >= 500 ? 502 : response.status };
+    return {
+      error: await readSupabaseErrorMessage(response, "playlist_fetch_failed"),
+      status: response.status >= 500 ? 502 : response.status,
+    };
   }
   const rows = (await response.json()) as unknown;
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -283,7 +318,10 @@ export async function createUserPlaylist(
     return { error: "playlist_create_failed", status: 502 };
   }
   if (!response.ok) {
-    return { error: "playlist_create_failed", status: response.status >= 500 ? 502 : response.status };
+    return {
+      error: await readSupabaseErrorMessage(response, "playlist_create_failed"),
+      status: response.status >= 500 ? 502 : response.status,
+    };
   }
   const rows = (await response.json()) as unknown;
   const first =
@@ -320,7 +358,10 @@ export async function deleteUserPlaylist(
     return { error: "playlist_delete_failed", status: 502 };
   }
   if (!response.ok) {
-    return { error: "playlist_delete_failed", status: response.status >= 500 ? 502 : response.status };
+    return {
+      error: await readSupabaseErrorMessage(response, "playlist_delete_failed"),
+      status: response.status >= 500 ? 502 : response.status,
+    };
   }
   return { deleted: true };
 }
@@ -405,7 +446,10 @@ export async function addPlaylistItem(
   }
   if (!response.ok) {
     return {
-      error: "playlist_item_create_failed",
+      error: await readSupabaseErrorMessage(
+        response,
+        "playlist_item_create_failed",
+      ),
       status: response.status >= 500 ? 502 : response.status,
     };
   }
@@ -452,7 +496,10 @@ export async function removePlaylistItem(
   }
   if (!response.ok) {
     return {
-      error: "playlist_item_delete_failed",
+      error: await readSupabaseErrorMessage(
+        response,
+        "playlist_item_delete_failed",
+      ),
       status: response.status >= 500 ? 502 : response.status,
     };
   }

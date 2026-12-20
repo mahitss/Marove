@@ -56,6 +56,24 @@ test("validatePlaylistItemInput strictly sanitizes YouTube URLs and rejects inva
     false,
   );
   assert.equal(validatePlaylistItemInput({ urlOrId: "bad-id" }).ok, false);
+  assert.deepEqual(
+    validatePlaylistItemInput({
+      urlOrId: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc&t=12s&list=PL123",
+    }),
+    { ok: true, videoId: "dQw4w9WgXcQ", title: "YouTube · dQw4w9WgXcQ" },
+  );
+  assert.deepEqual(
+    validatePlaylistItemInput({
+      urlOrId: "https://music.youtube.com/watch?v=M7lc1UVf-VE&si=xyz",
+    }),
+    { ok: true, videoId: "M7lc1UVf-VE", title: "YouTube · M7lc1UVf-VE" },
+  );
+  assert.deepEqual(
+    validatePlaylistItemInput({
+      urlOrId: "https://www.youtube.com/shorts/abc_DEF-123?feature=share",
+    }),
+    { ok: true, videoId: "abc_DEF-123", title: "YouTube · abc_DEF-123" },
+  );
   assert.equal(sanitizePlaylistTitle("  ", "dQw4w9WgXcQ"), "YouTube · dQw4w9WgXcQ");
 });
 
@@ -188,4 +206,41 @@ test("addPlaylistItem sanitizes URL and assigns next position", async () => {
     title: "Rick",
     position: 3,
   });
+});
+
+test("addPlaylistItem surfaces detailed Supabase 400 error message", async () => {
+  const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if ((init?.method ?? "GET") === "GET") {
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        code: "PGRST204",
+        message: "Could not find the 'user_id' column of 'playlist_items' in the schema cache",
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  const result = await addPlaylistItem(
+    "user-1",
+    SAMPLE_UUID,
+    { urlOrId: "dQw4w9WgXcQ" },
+    {
+      accessToken: "tok_123",
+      baseUrl: "https://example.supabase.co",
+      anonKey: "anon_123",
+      fetchImpl,
+    },
+  );
+
+  assert.equal("error" in result, true);
+  if ("error" in result) {
+    assert.equal(result.status, 400);
+    assert.match(result.error, /user_id/);
+    assert.match(result.error, /PGRST204/);
+  }
 });
