@@ -105,6 +105,10 @@ export function isTransientStatus(status: number): boolean {
   return status === 429 || status >= 500;
 }
 
+export function isConcurrentRefreshConflict(errorCode: string): boolean {
+  return errorCode === "refresh_token_already_used";
+}
+
 export interface SupabaseAuthError {
   error: string;
   status?: number;
@@ -192,15 +196,18 @@ export async function refreshSupabaseSession(
     const accessToken = payload.access_token;
     const expiresInRaw = payload.expires_in;
     if (!response.ok || !accessToken) {
+      const errorCode =
+        payload.error_code ??
+        payload.error ??
+        payload.msg ??
+        payload.error_description ??
+        `supabase_refresh_failed:${response.status}`;
       return {
-        error:
-          payload.error_code ??
-          payload.error ??
-          payload.msg ??
-          payload.error_description ??
-          `supabase_refresh_failed:${response.status}`,
+        error: errorCode,
         status: response.status,
-        transient: isTransientStatus(response.status),
+        transient:
+          isTransientStatus(response.status) ||
+          isConcurrentRefreshConflict(errorCode),
       };
     }
     const user =

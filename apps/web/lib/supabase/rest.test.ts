@@ -478,4 +478,12 @@ test("refreshSupabaseSession rotates tokens and preserves refreshToken fallback"
     })) as typeof fetch;
   const rejected = await refreshSupabaseSession("old-rt");
   assert.equal("error" in rejected && rejected.transient, false);
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error_code: "refresh_token_already_used" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    })) as typeof fetch;
+  const conflict = await refreshSupabaseSession("old-rt");
+  assert.equal("error" in conflict && conflict.transient, true);
 });

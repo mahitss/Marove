@@ -65,7 +65,8 @@ export function AuthButton() {
             : null,
       });
     } catch {
-      setSession(null);
+      // Network error (e.g. waking from sleep or transient outage): keep the
+      // existing session state rather than flashing "Sign in" or signing out.
     } finally {
       setLoading(false);
     }

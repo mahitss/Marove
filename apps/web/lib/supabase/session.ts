@@ -8,6 +8,13 @@ import {
 /** Refresh proactively when the access token expires within 60 seconds. */
 export const TOKEN_REFRESH_LEEWAY_MS = 60_000;
 
+/**
+ * Coalesces concurrent refreshes for the same refresh token within a single
+ * Node.js instance so parallel requests (e.g. GET /api/auth/session and
+ * POST /api/auth/ws-ticket on wake-up) do not race and invalidate each other.
+ */
+const inFlightRefreshes = new Map<string, Promise<ResolveSessionResult>>();
+
 export type ResolveSessionResult =
   | {
       ok: true;
@@ -56,47 +63,63 @@ export async function resolveSupabaseSession(
   const refreshSession = options?.refreshSession ?? refreshSupabaseSession;
 
   const tryRefresh = async (): Promise<ResolveSessionResult> => {
-    if (!session.refreshToken) {
+    const refreshToken = session.refreshToken;
+    if (!refreshToken) {
       return {
         ok: false,
         transient: false,
         error: "missing_refresh_token",
       };
     }
-    const refreshed = await refreshSession(session.refreshToken);
-    if ("error" in refreshed) {
-      return {
-        ok: false,
-        transient: Boolean(refreshed.transient),
-        error: refreshed.error,
-      };
+
+    const useCoalescing = !options?.refreshSession && !options?.verifyUser;
+    if (useCoalescing) {
+      const existing = inFlightRefreshes.get(refreshToken);
+      if (existing) {
+        return existing;
+      }
     }
-    const nextSession: SessionCookiePayload = {
-      accessToken: refreshed.session.accessToken,
-      refreshToken: refreshed.session.refreshToken,
-      expiresAt: nowMs + refreshed.session.expiresIn * 1000,
-    };
-    const verified = await verifyUser(nextSession.accessToken);
-    if ("error" in verified) {
-      if (verified.transient) {
+
+    const run = async (): Promise<ResolveSessionResult> => {
+      const refreshed = await refreshSession(refreshToken);
+      if ("error" in refreshed) {
         return {
           ok: false,
-          transient: true,
+          transient: Boolean(refreshed.transient),
+          error: refreshed.error,
+        };
+      }
+      const nextSession: SessionCookiePayload = {
+        accessToken: refreshed.session.accessToken,
+        refreshToken: refreshed.session.refreshToken,
+        expiresAt: nowMs + refreshed.session.expiresIn * 1000,
+      };
+      const verified = await verifyUser(nextSession.accessToken);
+      if ("error" in verified) {
+        return {
+          ok: false,
+          transient: Boolean(verified.transient),
           error: verified.error,
         };
       }
       return {
-        ok: false,
-        transient: false,
-        error: verified.error,
+        ok: true,
+        user: verified.user,
+        session: nextSession,
+        rotated: true,
       };
-    }
-    return {
-      ok: true,
-      user: verified.user,
-      session: nextSession,
-      rotated: true,
     };
+
+    const promise = run();
+    if (useCoalescing) {
+      inFlightRefreshes.set(refreshToken, promise);
+      promise.finally(() => {
+        if (inFlightRefreshes.get(refreshToken) === promise) {
+          inFlightRefreshes.delete(refreshToken);
+        }
+      });
+    }
+    return promise;
   };
 
   if (session.refreshToken && isAccessTokenExpiring(session, nowMs)) {
