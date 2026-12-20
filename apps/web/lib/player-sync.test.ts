@@ -7,6 +7,7 @@ import {
   computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
+  reconcilePausedFrame,
   syncPlayerFromGesture,
   type SyncablePlayer,
 } from "./player-sync.ts";
@@ -176,4 +177,38 @@ test("syncPlayerFromGesture unmutes, seeks to expected timestamp, and plays", ()
 
   assert.equal(expected, 18.5);
   assert.deepEqual(calls, ["unMute", "seek:18.5", "play"]);
+});
+
+test("paused event forces seekTo even when within the normal 250ms playing drift guard", () => {
+  // Player is at 42.60s; host paused at 42.50s (0.10s diff < 0.25s drift guard).
+  const { player, calls } = makeMockPlayer(42.6);
+  const result = executeRemotePlayback({
+    player,
+    playback: { action: "pause", position: 42.5, startAtServerTs: 10_250 },
+    playerState: YT_PLAYER_STATE.PAUSED,
+    serverNowMs: 10_000,
+  });
+
+  assert.deepEqual(result, {
+    soughtTo: 42.5,
+    calledPlay: false,
+    calledPause: true,
+  });
+  assert.deepEqual(calls, ["pause", "seek:42.5"]);
+});
+
+test("reconcilePausedFrame re-seeks once if settled drift exceeds 0.15s", () => {
+  const drifted = makeMockPlayer(42.7);
+  assert.equal(
+    reconcilePausedFrame({ player: drifted.player, targetTime: 42.5 }),
+    true,
+  );
+  assert.deepEqual(drifted.calls, ["seek:42.5", "pause"]);
+
+  const aligned = makeMockPlayer(42.58);
+  assert.equal(
+    reconcilePausedFrame({ player: aligned.player, targetTime: 42.5 }),
+    false,
+  );
+  assert.deepEqual(aligned.calls, []);
 });

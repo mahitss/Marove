@@ -5,6 +5,10 @@ import { computeExpectedPosition, type PlaybackState } from "./playback.ts";
 export const MAX_SCHEDULE_DELAY_MS = 500;
 export const IMMEDIATE_THRESHOLD_MS = 25;
 export const SEEK_DEADBAND_SECONDS = 0.05;
+/** Tolerance for verifying a paused YouTube frame after seeking settles. */
+export const PAUSED_SETTLE_TOLERANCE_SECONDS = 0.15;
+/** One-shot delay (ms) to verify the listener settled on the paused frame. */
+export const PAUSED_SETTLE_DELAY_MS = 350;
 
 export const YT_PLAYER_STATE = {
   UNSTARTED: -1,
@@ -76,6 +80,40 @@ export function syncPlayerFromGesture(options: {
     }
   }
   return expected;
+}
+
+/**
+ * Verifies a listener's paused frame after YouTube finishes settling. If the
+ * player drifted more than PAUSED_SETTLE_TOLERANCE_SECONDS (0.15s) from the
+ * host's exact frozen timestamp, re-applies seekTo + pauseVideo once.
+ */
+export function reconcilePausedFrame(options: {
+  player: SyncablePlayer;
+  targetTime: number;
+}): boolean {
+  const { player, targetTime } = options;
+  const clampedTarget = Math.max(0, targetTime);
+  let current = 0;
+  try {
+    const raw = player.getCurrentTime();
+    current = Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    current = 0;
+  }
+  if (Math.abs(current - clampedTarget) <= PAUSED_SETTLE_TOLERANCE_SECONDS) {
+    return false;
+  }
+  try {
+    player.seekTo(clampedTarget, true);
+  } catch {
+    // Ignore transient player errors.
+  }
+  try {
+    player.pauseVideo();
+  } catch {
+    // Ignore transient player errors.
+  }
+  return true;
 }
 
 /**

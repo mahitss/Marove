@@ -16,11 +16,13 @@ import {
 } from "@/lib/playback";
 import { localTimeToServer } from "@/lib/ntp";
 import {
+  PAUSED_SETTLE_DELAY_MS,
   SEEK_DEADBAND_SECONDS,
   YT_PLAYER_STATE as YT_STATE,
   computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
+  reconcilePausedFrame,
   syncPlayerFromGesture,
 } from "@/lib/player-sync";
 import { clampVolume, getStoredAudio, setStoredAudio } from "@/lib/audio";
@@ -261,6 +263,7 @@ export function YouTubePlayer({
   const clockOffsetRef = useRef(clockOffsetMs);
   const applyPlaybackRef = useRef<((playback: PlaybackState | null) => void) | null>(null);
   const applyTimerRef = useRef<number | null>(null);
+  const pausedSettleTimerRef = useRef<number | null>(null);
   const activationTimerRef = useRef<number | null>(null);
   const cuePendingRef = useRef(false);
   const lastAppliedPlaybackRef = useRef<PlaybackState | null>(null);
@@ -306,6 +309,10 @@ export function YouTubePlayer({
     if (applyTimerRef.current !== null) {
       window.clearTimeout(applyTimerRef.current);
       applyTimerRef.current = null;
+    }
+    if (pausedSettleTimerRef.current !== null) {
+      window.clearTimeout(pausedSettleTimerRef.current);
+      pausedSettleTimerRef.current = null;
     }
   }, []);
 
@@ -417,6 +424,28 @@ export function YouTubePlayer({
         });
         if (nextPlayback.action === "play") {
           scheduleActivationCheck();
+        } else if (nextPlayback.action === "pause") {
+          const targetTime = Math.max(0, nextPlayback.position);
+          const pausedVideoId = nextPlayback.videoId;
+          pausedSettleTimerRef.current = window.setTimeout(() => {
+            pausedSettleTimerRef.current = null;
+            const latest = playbackRef.current;
+            const settledPlayer = playerRef.current;
+            if (
+              !settledPlayer ||
+              !playerReadyRef.current ||
+              !latest ||
+              latest.action !== "pause" ||
+              latest.position !== nextPlayback.position ||
+              latest.videoId !== pausedVideoId
+            ) {
+              return;
+            }
+            reconcilePausedFrame({
+              player: settledPlayer,
+              targetTime,
+            });
+          }, PAUSED_SETTLE_DELAY_MS);
         }
       };
 
