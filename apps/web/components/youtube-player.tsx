@@ -18,6 +18,7 @@ import { localTimeToServer } from "@/lib/ntp";
 import {
   ACTIVATION_CHECK_DELAY_MS,
   PAUSED_SETTLE_DELAY_MS,
+  PLAY_RETRY_DELAY_MS,
   PROGRAMMATIC_STATE_SUPPRESSION_MS,
   SEEK_DEADBAND_SECONDS,
   YT_PLAYER_STATE as YT_STATE,
@@ -25,9 +26,11 @@ import {
   computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
+  readLivePlayerState,
   reconcilePausedFrame,
   sanitizeSeekSeconds,
   sanitizeStartSeconds,
+  shouldRetryListenerPlay,
   shouldRunDriftCorrection,
   syncPlayerFromGesture,
 } from "@/lib/player-sync";
@@ -277,6 +280,7 @@ export function YouTubePlayer({
   const applyPlaybackRef = useRef<((playback: PlaybackState | null) => void) | null>(null);
   const applyTimerRef = useRef<number | null>(null);
   const pausedSettleTimerRef = useRef<number | null>(null);
+  const playRetryTimerRef = useRef<number | null>(null);
   const activationTimerRef = useRef<number | null>(null);
   const playerVarsRef = useRef<Record<string, string | number> | null>(null);
   const error2RecoveryAttemptedForRef = useRef<string | null>(null);
@@ -337,6 +341,10 @@ export function YouTubePlayer({
     if (pausedSettleTimerRef.current !== null) {
       window.clearTimeout(pausedSettleTimerRef.current);
       pausedSettleTimerRef.current = null;
+    }
+    if (playRetryTimerRef.current !== null) {
+      window.clearTimeout(playRetryTimerRef.current);
+      playRetryTimerRef.current = null;
     }
   }, []);
 
@@ -405,18 +413,23 @@ export function YouTubePlayer({
         return;
       }
 
+      const liveState = readLivePlayerState(player, playerStateRef.current);
       const prevIsPlaying = lastIsPlayingRef.current;
       const isPlayPauseFlip =
         nextPlayback.action !== "seek" &&
         prevIsPlaying !== null &&
         prevIsPlaying !== desiredIsPlaying;
+      const needsPlayRestart =
+        nextPlayback.action === "play" && liveState !== YT_STATE.PLAYING;
 
       // Skip re-applying an identical playback snapshot so repeated
       // playback:sync broadcasts or React re-renders do not re-seek /
       // re-play the video and cause a restart loop. Never skip when
-      // isPlaying flipped true <-> false.
+      // isPlaying flipped true <-> false or when an incoming play arrives
+      // while the live iframe is not actually PLAYING.
       if (
         !isPlayPauseFlip &&
+        !needsPlayRestart &&
         lastAppliedPlaybackRef.current &&
         nextPlayback.action === lastAppliedPlaybackRef.current.action &&
         nextPlayback.position === lastAppliedPlaybackRef.current.position &&
@@ -491,7 +504,11 @@ export function YouTubePlayer({
           setNeedsActivation(false);
         }
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
-        const currentState = playerStateRef.current;
+        const currentState = readLivePlayerState(
+          activePlayer,
+          playerStateRef.current,
+        );
+        playerStateRef.current = currentState;
         const targetTime = sanitizeSeekSeconds(
           computeExpectedPosition(
             nextPlayback,
@@ -508,10 +525,57 @@ export function YouTubePlayer({
           playback: nextPlayback,
           playerState: currentState,
           serverNowMs: serverNow,
-          forceSeek: isPlayPauseFlip,
+          forceSeek:
+            isPlayPauseFlip ||
+            (nextPlayback.action === "play" &&
+              currentState !== YT_STATE.PLAYING),
         });
         if (nextPlayback.action === "play") {
-          scheduleActivationCheck();
+          if (!isHostRef.current) {
+            const expectedStartAt = nextPlayback.startAtServerTs;
+            playRetryTimerRef.current = window.setTimeout(() => {
+              playRetryTimerRef.current = null;
+              const retryPlayer = playerRef.current;
+              const latest = playbackRef.current;
+              if (
+                !retryPlayer ||
+                !playerReadyRef.current ||
+                !latest ||
+                latest.action !== "play" ||
+                latest.startAtServerTs !== expectedStartAt
+              ) {
+                return;
+              }
+              const retryState = readLivePlayerState(
+                retryPlayer,
+                playerStateRef.current,
+              );
+              playerStateRef.current = retryState;
+              if (shouldRetryListenerPlay(retryState)) {
+                const retryServerNow = localTimeToServer(
+                  Date.now(),
+                  clockOffsetRef.current,
+                );
+                const retryTarget = sanitizeSeekSeconds(
+                  computeExpectedPosition(latest, retryServerNow, true),
+                );
+                console.log(
+                  `[sync-apply] retry isPlaying=true targetTime=${retryTarget.toFixed(2)} playerState=${retryState}`,
+                );
+                suppressStateChanges();
+                executeRemotePlayback({
+                  player: retryPlayer,
+                  playback: latest,
+                  playerState: retryState,
+                  serverNowMs: retryServerNow,
+                  forceSeek: true,
+                });
+                scheduleActivationCheck();
+              }
+            }, PLAY_RETRY_DELAY_MS);
+          } else {
+            scheduleActivationCheck();
+          }
         } else if (nextPlayback.action === "pause") {
           const targetTime = sanitizeSeekSeconds(nextPlayback.position);
           const pausedVideoId = nextPlayback.videoId;
@@ -788,8 +852,7 @@ export function YouTubePlayer({
                   newState === YT_STATE.PAUSED ||
                   newState === YT_STATE.CUED) &&
                 !isHostRef.current &&
-                playbackRef.current?.action === "play" &&
-                Date.now() >= ignoreStateChangeUntilRef.current
+                playbackRef.current?.action === "play"
               ) {
                 scheduleActivationCheck();
               }
@@ -1153,14 +1216,14 @@ export function YouTubePlayer({
         {needsActivation && normalizedVideoId && viewState === "ready" && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-neutral-950/80 px-6 text-center backdrop-blur-xs">
             <p className="max-w-sm text-sm font-medium leading-6 text-white">
-              Tap below to join audio and sync playback with the host.
+              Tap below to resume playback and sync audio with the host.
             </p>
             <button
               type="button"
               onClick={resumePlayback}
               className="inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-white px-6 text-sm font-semibold text-neutral-950 shadow-sm transition-colors hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
-              Tap to join audio &amp; sync
+              Tap to resume sync
             </button>
           </div>
         )}

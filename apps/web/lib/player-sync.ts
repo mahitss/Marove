@@ -11,8 +11,10 @@ export const PAUSED_SETTLE_TOLERANCE_SECONDS = 0.15;
 export const PAUSED_SETTLE_DELAY_MS = 350;
 /** Suppression window (ms) after programmatic player commands to avoid echo/state jitter. */
 export const PROGRAMMATIC_STATE_SUPPRESSION_MS = 1000;
-/** Delay (ms) before showing the "Tap to unmute & sync" overlay if autoplay is blocked. */
+/** Delay (ms) before showing the "Tap to resume sync" overlay if autoplay is blocked. */
 export const ACTIVATION_CHECK_DELAY_MS = 1000;
+/** One-shot verification delay (ms) to retry playVideo() if a Listener stayed paused/cued. */
+export const PLAY_RETRY_DELAY_MS = 400;
 
 export const YT_PLAYER_STATE = {
   UNSTARTED: -1,
@@ -28,9 +30,38 @@ export type SyncablePlayer = {
   pauseVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   getCurrentTime(): number;
+  getPlayerState?(): number;
   unMute?(): void;
   setVolume?(volume: number): void;
 };
+
+/**
+ * Reads the live YouTube iframe state directly so stale React refs never
+ * cause a play command to be skipped.
+ */
+export function readLivePlayerState(
+  player: Pick<SyncablePlayer, "getPlayerState">,
+  fallbackState: number,
+): number {
+  try {
+    const raw = player.getPlayerState?.();
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return raw;
+    }
+  } catch {
+    // Fall back to the last observed onStateChange value.
+  }
+  return fallbackState;
+}
+
+/** True when a Listener's player is still stopped after a play command. */
+export function shouldRetryListenerPlay(playerState: number): boolean {
+  return (
+    playerState === YT_PLAYER_STATE.PAUSED ||
+    playerState === YT_PLAYER_STATE.CUED ||
+    playerState === YT_PLAYER_STATE.UNSTARTED
+  );
+}
 
 /**
  * Only Listeners run periodic drift correction, and only while actively playing.

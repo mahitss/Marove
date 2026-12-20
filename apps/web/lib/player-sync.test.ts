@@ -4,14 +4,17 @@ import test from "node:test";
 import {
   ACTIVATION_CHECK_DELAY_MS,
   MAX_SCHEDULE_DELAY_MS,
+  PLAY_RETRY_DELAY_MS,
   YT_PLAYER_STATE,
   buildYouTubePlayerVars,
   computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
+  readLivePlayerState,
   reconcilePausedFrame,
   sanitizeSeekSeconds,
   sanitizeStartSeconds,
+  shouldRetryListenerPlay,
   shouldRunDriftCorrection,
   syncPlayerFromGesture,
   type SyncablePlayer,
@@ -307,6 +310,64 @@ test("executeRemotePlayback with forceSeek always calls seekTo before playVideo"
   assert.equal(result.calledPause, false);
   assert.equal(result.soughtTo, 20.02);
   assert.deepEqual(calls, ["seek:20.02", "play"]);
+});
+
+test("Play -> Pause -> Play cycle forces seekTo + playVideo on the second play", () => {
+  const { player, calls } = makeMockPlayer(0);
+
+  // 1. First play at 10s.
+  executeRemotePlayback({
+    player,
+    playback: { action: "play", position: 10, startAtServerTs: 10_000 },
+    playerState: YT_PLAYER_STATE.CUED,
+    serverNowMs: 10_000,
+    forceSeek: true,
+  });
+  // 2. Host pauses at 25.4s.
+  executeRemotePlayback({
+    player,
+    playback: { action: "pause", position: 25.4, startAtServerTs: 25_400 },
+    playerState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 25_400,
+  });
+  // 3. Second play at 25.4s while Listener is paused (even if timestamp matches).
+  const resumed = executeRemotePlayback({
+    player,
+    playback: { action: "play", position: 25.4, startAtServerTs: 30_000 },
+    playerState: YT_PLAYER_STATE.PAUSED,
+    serverNowMs: 30_000,
+    forceSeek: true,
+  });
+
+  assert.deepEqual(resumed, {
+    soughtTo: 25.4,
+    calledPlay: true,
+    calledPause: false,
+  });
+  assert.deepEqual(calls, [
+    "seek:10",
+    "play",
+    "pause",
+    "seek:25.4",
+    "seek:25.4",
+    "play",
+  ]);
+});
+
+test("readLivePlayerState and shouldRetryListenerPlay detect stuck listeners", () => {
+  assert.equal(PLAY_RETRY_DELAY_MS, 400);
+  assert.equal(
+    readLivePlayerState({ getPlayerState: () => YT_PLAYER_STATE.PAUSED }, YT_PLAYER_STATE.PLAYING),
+    YT_PLAYER_STATE.PAUSED,
+  );
+  assert.equal(
+    readLivePlayerState({}, YT_PLAYER_STATE.PLAYING),
+    YT_PLAYER_STATE.PLAYING,
+  );
+  assert.equal(shouldRetryListenerPlay(YT_PLAYER_STATE.PAUSED), true);
+  assert.equal(shouldRetryListenerPlay(YT_PLAYER_STATE.CUED), true);
+  assert.equal(shouldRetryListenerPlay(YT_PLAYER_STATE.UNSTARTED), true);
+  assert.equal(shouldRetryListenerPlay(YT_PLAYER_STATE.PLAYING), false);
 });
 
 test("executeRemotePlayback sanitizes NaN and negative positions before seekTo", () => {
