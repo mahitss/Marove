@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { notifyAuthChanged, type AuthChangedDetail } from "@/lib/auth-events";
@@ -133,16 +134,24 @@ export function AuthButton() {
     "You";
 
   return (
-    <Button
-      type="button"
-      size="sm"
-      onClick={handleSignOut}
-      title="Sign out"
-      variant="outline"
-      className="text-xs font-semibold flex items-center gap-1.5"
-    >
-      <span className="hidden sm:inline">{display}</span>
-      Sign out
-    </Button>
+    <div className="flex items-center gap-2">
+      <Link
+        href="/playlists"
+        className="rounded-md px-2.5 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950"
+      >
+        Playlists
+      </Link>
+      <Button
+        type="button"
+        size="sm"
+        onClick={handleSignOut}
+        title="Sign out"
+        variant="outline"
+        className="text-xs font-semibold flex items-center gap-1.5"
+      >
+        <span className="hidden sm:inline">{display}</span>
+        Sign out
+      </Button>
+    </div>
   );
 }

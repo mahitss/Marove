@@ -20,6 +20,7 @@ import {
   shouldAutoResumeLastRoom,
   type LastRoomState,
 } from "@/lib/last-room";
+import type { Playlist } from "@/lib/playlists";
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "@/lib/room-code";
 
 type HealthState =
@@ -39,6 +40,31 @@ export function HomeActions() {
   const [health, setHealth] = useState<HealthState>({ status: "checking" });
   const [refreshCount, setRefreshCount] = useState(0);
   const [lastRoom, setLastRoom] = useState<LastRoomState | null>(null);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/playlists", {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (response) => {
+        if (!response.ok || cancelled) {
+          return;
+        }
+        const data = (await response.json()) as { playlists?: Playlist[] };
+        if (!cancelled && Array.isArray(data.playlists)) {
+          setPlaylists(data.playlists);
+        }
+      })
+      .catch(() => {
+        // Guests or offline users simply don't see saved playlists.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const saved = readLastRoom();
@@ -173,7 +199,10 @@ export function HomeActions() {
   function handleCreateRoom() {
     const code = generateRoomCode();
     saveLastRoom({ roomCode: code });
-    router.push(`/room/${code}`);
+    const suffix = selectedPlaylistId
+      ? `?playlist=${encodeURIComponent(selectedPlaylistId)}`
+      : "";
+    router.push(`/room/${code}${suffix}`);
   }
 
   function handleRecheck() {
@@ -317,7 +346,30 @@ export function HomeActions() {
             Generate a room code and become the room host. Share the code so
             listeners can join your synchronized session.
           </p>
-          <div className="mt-5">
+          <div className="mt-5 space-y-3">
+            {playlists.length > 0 && (
+              <div>
+                <label
+                  htmlFor="start-playlist"
+                  className="block text-xs font-medium uppercase tracking-[0.14em] text-neutral-500"
+                >
+                  Start with playlist (optional)
+                </label>
+                <select
+                  id="start-playlist"
+                  value={selectedPlaylistId}
+                  onChange={(event) => setSelectedPlaylistId(event.target.value)}
+                  className="mt-1 h-10 w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-950 outline-none focus-visible:border-neutral-950 focus-visible:ring-2 focus-visible:ring-neutral-950/10"
+                >
+                  <option value="">None (empty room)</option>
+                  {playlists.map((playlist) => (
+                    <option key={playlist.id} value={playlist.id}>
+                      {playlist.name} ({playlist.items.length})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <Button
               type="button"
               onClick={handleCreateRoom}

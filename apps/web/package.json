@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test lib/env.test.ts lib/ntp.test.ts lib/playback.test.ts lib/room-code.test.ts lib/sync-protocol.test.ts lib/sync-client.test.ts lib/cookies.test.ts lib/admin-validation.test.ts lib/youtube.test.ts lib/csp.test.ts lib/supabase/rest.test.ts lib/supabase/session.test.ts lib/go-client.test.ts lib/ws-ticket.test.ts lib/room-ticket.test.ts lib/audio.test.ts lib/oauth.test.ts lib/media-session.test.ts lib/last-room.test.ts lib/player-sync.test.ts lib/health-check.test.ts"
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test lib/env.test.ts lib/ntp.test.ts lib/playback.test.ts lib/room-code.test.ts lib/sync-protocol.test.ts lib/sync-client.test.ts lib/cookies.test.ts lib/admin-validation.test.ts lib/youtube.test.ts lib/csp.test.ts lib/supabase/rest.test.ts lib/supabase/session.test.ts lib/go-client.test.ts lib/ws-ticket.test.ts lib/room-ticket.test.ts lib/audio.test.ts lib/oauth.test.ts lib/media-session.test.ts lib/last-room.test.ts lib/player-sync.test.ts lib/health-check.test.ts lib/playlists.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

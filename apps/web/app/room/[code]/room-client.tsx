@@ -35,6 +35,7 @@ import {
   readLastRoom,
   saveLastRoom,
 } from "@/lib/last-room";
+import type { Playlist } from "@/lib/playlists";
 
 const DRIFT_TOLERANCE_MS = Math.round(DRIFT_THRESHOLD_SECONDS * 1000);
 
@@ -128,6 +129,10 @@ export function RoomClient({ code }: { code: string }) {
   const [activeTab, setActiveTab] = useState<"queue" | "listeners">("queue");
   const [queueInput, setQueueInput] = useState("");
   const [queueInputError, setQueueInputError] = useState<string | null>(null);
+  const [savedPlaylists, setSavedPlaylists] = useState<Playlist[]>([]);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState("");
+  const [playlistStatus, setPlaylistStatus] = useState<string | null>(null);
+  const autoLoadedPlaylistRef = useRef<string | null>(null);
   const [trackTitleInfo, setTrackTitleInfo] = useState<{
     videoId: string;
     title: string;
@@ -302,6 +307,86 @@ export function RoomClient({ code }: { code: string }) {
         : undefined,
     });
   }, [validCode, canHostControl, activeVideoId, hasQueuedNext]);
+
+  useEffect(() => {
+    if (!validCode || !canHostControl) {
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/playlists", {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (response) => {
+        if (!response.ok || cancelled) {
+          return;
+        }
+        const data = (await response.json()) as { playlists?: Playlist[] };
+        if (!cancelled && Array.isArray(data.playlists)) {
+          setSavedPlaylists(data.playlists);
+          setSelectedPlaylistId((current) =>
+            current && data.playlists!.some((p) => p.id === current)
+              ? current
+              : (data.playlists![0]?.id ?? ""),
+          );
+        }
+      })
+      .catch(() => {
+        // Best-effort fetch for Host playlist picker.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [validCode, canHostControl]);
+
+  useEffect(() => {
+    if (!validCode || !canHostControl || typeof window === "undefined") {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const playlistId = params.get("playlist");
+    if (!playlistId || autoLoadedPlaylistRef.current === playlistId) {
+      return;
+    }
+    autoLoadedPlaylistRef.current = playlistId;
+    let cancelled = false;
+    fetch(`/api/playlists/${encodeURIComponent(playlistId)}`, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    })
+      .then(async (response) => {
+        if (!response.ok || cancelled) {
+          return;
+        }
+        const data = (await response.json()) as { playlist?: Playlist };
+        const items = (data.playlist?.items ?? []).filter((item) =>
+          isValidYouTubeVideoId(item.videoId),
+        );
+        if (cancelled || items.length === 0) {
+          return;
+        }
+        for (const item of items) {
+          sendQueueAdd(item.videoId);
+        }
+        if (!activeVideoId) {
+          sendControl("pause", 0, items[0].videoId);
+        }
+        setPlaylistStatus(`Loaded "${data.playlist?.name ?? "playlist"}" (${items.length} tracks).`);
+        params.delete("playlist");
+        const nextQuery = params.toString();
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}`,
+        );
+      })
+      .catch(() => {
+        // Leave room usable if playlist load fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [validCode, canHostControl, activeVideoId, sendQueueAdd, sendControl]);
 
   useEffect(() => {
     return () => {
@@ -529,6 +614,32 @@ export function RoomClient({ code }: { code: string }) {
       return;
     }
     sendQueueSkip();
+  }
+
+  function handleLoadSavedPlaylist() {
+    if (!connected || !isHost || !selectedPlaylistId) {
+      return;
+    }
+    const playlist = savedPlaylists.find((p) => p.id === selectedPlaylistId);
+    if (!playlist) {
+      return;
+    }
+    const validItems = playlist.items.filter((item) =>
+      isValidYouTubeVideoId(item.videoId),
+    );
+    if (validItems.length === 0) {
+      setPlaylistStatus("This playlist has no valid YouTube tracks yet.");
+      return;
+    }
+    for (const item of validItems) {
+      sendQueueAdd(item.videoId);
+    }
+    if (!activeVideoId) {
+      sendControl("pause", 0, validItems[0].videoId);
+    }
+    setPlaylistStatus(
+      `Loaded "${playlist.name}" (${validItems.length} ${validItems.length === 1 ? "track" : "tracks"}).`,
+    );
   }
 
   // Auto-advance to the next queued track when the current video ends.
@@ -1042,7 +1153,7 @@ export function RoomClient({ code }: { code: string }) {
                 )}
 
                 {isHost && (
-                  <div className="mt-3">
+                  <div className="mt-3 space-y-2">
                     <Button
                       type="button"
                       variant="outline"
@@ -1053,6 +1164,38 @@ export function RoomClient({ code }: { code: string }) {
                     >
                       Skip to next track
                     </Button>
+                    {savedPlaylists.length > 0 && (
+                      <div className="flex gap-2">
+                        <select
+                          aria-label="Select saved playlist"
+                          value={selectedPlaylistId}
+                          onChange={(event) =>
+                            setSelectedPlaylistId(event.target.value)
+                          }
+                          className="h-9 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs text-neutral-950 outline-none focus-visible:border-neutral-950"
+                        >
+                          {savedPlaylists.map((playlist) => (
+                            <option key={playlist.id} value={playlist.id}>
+                              {playlist.name} ({playlist.items.length})
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={handleLoadSavedPlaylist}
+                          disabled={!connected || !selectedPlaylistId}
+                          className="h-9 shrink-0 rounded-lg border-neutral-300 px-3 text-xs font-semibold"
+                        >
+                          Load playlist
+                        </Button>
+                      </div>
+                    )}
+                    {playlistStatus && (
+                      <p className="text-xs text-neutral-600">
+                        {playlistStatus}
+                      </p>
+                    )}
                   </div>
                 )}
 
