@@ -7,8 +7,14 @@ export type PlaybackState = {
   action: PlaybackAction;
   position: number;
   startAtServerTs: number;
-  /** Validated 11-character YouTube video ID when a video is loaded. */
+  /** Validated 11-character YouTube video ID when a YouTube video is loaded. */
   videoId?: string;
+  /** Media source type ("youtube" default or "direct" uploaded file). */
+  sourceType?: "youtube" | "direct";
+  /** Playable HTTP(S) URL for direct audio/video tracks. */
+  url?: string;
+  /** Optional display title for direct tracks. */
+  title?: string;
 };
 
 /**

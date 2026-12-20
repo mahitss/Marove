@@ -21,6 +21,7 @@ import type {
   SessionReadyMessage,
 } from "./sync-protocol";
 import { isQueueVoteDirection } from "./sync-protocol";
+import { isValidDirectMediaUrl } from "./media";
 import { isValidYouTubeVideoId } from "./youtube";
 
 export type RoomConnectionStatus =
@@ -80,8 +81,10 @@ export type SyncRoomController = {
     action: PlaybackAction,
     position: number,
     videoId?: string,
+    directMedia?: { url: string; title?: string },
   ) => boolean;
   sendQueueAdd: (videoId: string) => boolean;
+  sendQueueAddDirect: (url: string, title?: string) => boolean;
   sendQueueVote: (itemId: string, direction: QueueVoteDirection) => boolean;
   sendQueueRemove: (itemId: string) => boolean;
   sendQueueSkip: () => boolean;
@@ -264,10 +267,31 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
               position: message.position,
               startAtServerTs: message.startAtServerTs,
             };
-            const candidateVideoId =
-              message.videoId ?? previous.playback?.videoId;
-            if (candidateVideoId && isValidYouTubeVideoId(candidateVideoId)) {
-              playback.videoId = candidateVideoId;
+            if (message.sourceType === "direct" && message.url) {
+              playback.sourceType = "direct";
+              playback.url = message.url;
+              if (message.title) {
+                playback.title = message.title;
+              }
+            } else {
+              const candidateVideoId =
+                message.videoId ??
+                (previous.playback?.sourceType === "direct"
+                  ? undefined
+                  : previous.playback?.videoId);
+              if (candidateVideoId && isValidYouTubeVideoId(candidateVideoId)) {
+                playback.videoId = candidateVideoId;
+                playback.sourceType = "youtube";
+              } else if (
+                previous.playback?.sourceType === "direct" &&
+                previous.playback.url
+              ) {
+                playback.sourceType = "direct";
+                playback.url = previous.playback.url;
+                if (previous.playback.title) {
+                  playback.title = previous.playback.title;
+                }
+              }
             }
             return {
               ...previous,
@@ -463,7 +487,12 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
   }, []);
 
   const sendControl = useCallback(
-    (action: PlaybackAction, position: number, videoId?: string): boolean => {
+    (
+      action: PlaybackAction,
+      position: number,
+      videoId?: string,
+      directMedia?: { url: string; title?: string },
+    ): boolean => {
       if (!Number.isFinite(position) || position < 0) {
         setLocalError(
           "invalid_position",
@@ -471,7 +500,15 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
         );
         return false;
       }
-      if (videoId !== undefined && !isValidYouTubeVideoId(videoId)) {
+      if (directMedia) {
+        if (!isValidDirectMediaUrl(directMedia.url)) {
+          setLocalError(
+            "invalid_media_url",
+            "Direct media URL must be a valid http(s) URL.",
+          );
+          return false;
+        }
+      } else if (videoId !== undefined && !isValidYouTubeVideoId(videoId)) {
         setLocalError(
           "invalid_video_id",
           "Video ID must be an exact 11-character YouTube video ID.",
@@ -480,9 +517,14 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       }
       const client = clientRef.current;
       console.log(
-        `[sync-ws] sent ${action} pos=${position.toFixed(2)} localTs=${Date.now()}${videoId ? ` videoId=${videoId}` : ""}`,
+        `[sync-ws] sent ${action} pos=${position.toFixed(2)} localTs=${Date.now()}${
+          directMedia ? ` url=${directMedia.url}` : videoId ? ` videoId=${videoId}` : ""
+        }`,
       );
-      if (!client || !client.sendControl(action, position, videoId)) {
+      if (
+        !client ||
+        !client.sendControl(action, position, videoId, directMedia)
+      ) {
         setLocalError("offline", "Not connected to the sync server.");
         return false;
       }
@@ -503,6 +545,26 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       }
       const client = clientRef.current;
       if (!client || !client.sendQueueAdd(videoId)) {
+        setLocalError("offline", "Not connected to the sync server.");
+        return false;
+      }
+      clearServerError();
+      return true;
+    },
+    [clearServerError, setLocalError],
+  );
+
+  const sendQueueAddDirect = useCallback(
+    (url: string, title?: string): boolean => {
+      if (!isValidDirectMediaUrl(url)) {
+        setLocalError(
+          "invalid_media_url",
+          "Direct media URL must be a valid http(s) URL.",
+        );
+        return false;
+      }
+      const client = clientRef.current;
+      if (!client || !client.sendQueueAddDirect(url, title)) {
         setLocalError("offline", "Not connected to the sync server.");
         return false;
       }
@@ -564,6 +626,7 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
     snapshot,
     sendControl,
     sendQueueAdd,
+    sendQueueAddDirect,
     sendQueueVote,
     sendQueueRemove,
     sendQueueSkip,

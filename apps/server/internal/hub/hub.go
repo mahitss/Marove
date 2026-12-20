@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,6 +65,32 @@ var roomIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 // arbitrary strings are rejected; clients must extract and validate the ID
 // before sending it.
 var videoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+
+func isValidDirectMediaURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return false
+	}
+	if parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	return true
+}
+
+func sanitizeTrackTitle(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 200 {
+		return trimmed[:200]
+	}
+	return trimmed
+}
 
 // Options configures a Hub. Zero values are replaced with safe defaults.
 type Options struct {
@@ -810,7 +838,12 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 		h.sendErrorMessage(c, "invalid_position", "position must be a finite, non-negative number")
 		return
 	}
-	if msg.VideoID != "" && !videoIDPattern.MatchString(msg.VideoID) {
+	if msg.SourceType == SourceTypeDirect {
+		if !isValidDirectMediaURL(msg.URL) {
+			h.sendErrorMessage(c, "invalid_media_url", "url must be a valid http(s) media URL")
+			return
+		}
+	} else if msg.VideoID != "" && !videoIDPattern.MatchString(msg.VideoID) {
 		h.sendErrorMessage(c, "invalid_video_id", "videoId must be an 11-character YouTube video ID")
 		return
 	}
@@ -819,8 +852,19 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 	startAt := now + PlaybackLeadTime.Milliseconds()
 	position := *msg.Position
 	videoID := room.playback.VideoID
-	if msg.VideoID != "" {
+	sourceType := room.playback.SourceType
+	mediaURL := room.playback.URL
+	title := room.playback.Title
+	if msg.SourceType == SourceTypeDirect {
+		sourceType = SourceTypeDirect
+		mediaURL = strings.TrimSpace(msg.URL)
+		videoID = ""
+		title = sanitizeTrackTitle(msg.Title)
+	} else if msg.VideoID != "" {
+		sourceType = SourceTypeYouTube
 		videoID = msg.VideoID
+		mediaURL = ""
+		title = sanitizeTrackTitle(msg.Title)
 	}
 
 	room.revision++
@@ -829,6 +873,9 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 		Position:        position,
 		StartAtServerTs: startAt,
 		VideoID:         videoID,
+		SourceType:      sourceType,
+		URL:             mediaURL,
+		Title:           title,
 	}
 	h.broadcastLocked(room, PlaybackSyncMessage{
 		Type:            TypePlaybackSync,
@@ -840,6 +887,9 @@ func (h *Hub) handlePlaybackControl(c *client, msg inMessage) {
 		SenderID:        c.id,
 		ServerTs:        now,
 		VideoID:         videoID,
+		SourceType:      sourceType,
+		URL:             mediaURL,
+		Title:           title,
 	})
 }
 
@@ -867,7 +917,18 @@ func (h *Hub) handleQueueAdd(c *client, msg inMessage) {
 		return
 	}
 
-	if !videoIDPattern.MatchString(msg.VideoID) {
+	sourceType := SourceTypeYouTube
+	mediaURL := ""
+	videoID := msg.VideoID
+	if msg.SourceType == SourceTypeDirect {
+		if !isValidDirectMediaURL(msg.URL) {
+			h.sendErrorMessage(c, "invalid_media_url", "url must be a valid http(s) media URL")
+			return
+		}
+		sourceType = SourceTypeDirect
+		mediaURL = strings.TrimSpace(msg.URL)
+		videoID = ""
+	} else if !videoIDPattern.MatchString(msg.VideoID) {
 		h.sendErrorMessage(c, "invalid_video_id", "videoId must be an 11-character YouTube video ID")
 		return
 	}
@@ -878,13 +939,16 @@ func (h *Hub) handleQueueAdd(c *client, msg inMessage) {
 	}
 
 	item := &queueItem{
-		ID:        c.id + "-" + fmt.Sprintf("%d", h.nowMs()),
-		VideoID:   msg.VideoID,
-		AddedBy:   c.userID,
-		Position:  len(room.queue),
-		VoteCount: 0,
-		Status:    QueueStatusQueued,
-		Votes:     make(map[string]string),
+		ID:         c.id + "-" + fmt.Sprintf("%d", h.nowMs()),
+		VideoID:    videoID,
+		SourceType: sourceType,
+		URL:        mediaURL,
+		Title:      sanitizeTrackTitle(msg.Title),
+		AddedBy:    c.userID,
+		Position:   len(room.queue),
+		VoteCount:  0,
+		Status:     QueueStatusQueued,
+		Votes:      make(map[string]string),
 	}
 	room.queue = append(room.queue, item)
 	room.queueRevision++
@@ -1059,11 +1123,14 @@ func (h *Hub) handleQueueSkip(c *client, msg inMessage) {
 		return
 	}
 
-	// Mark the currently playing queue item as played (matched by the
-	// active playback video ID, so a skip after loadVideo advances past it).
-	if room.playback.VideoID != "" {
+	// Mark the currently playing queue item as played.
+	if room.playback.VideoID != "" || room.playback.URL != "" {
 		for _, item := range room.queue {
-			if item.VideoID == room.playback.VideoID && item.Status != QueueStatusRemoved {
+			if item.Status == QueueStatusRemoved {
+				continue
+			}
+			if (room.playback.SourceType == SourceTypeDirect && item.URL == room.playback.URL) ||
+				(room.playback.VideoID != "" && item.VideoID == room.playback.VideoID) {
 				item.Status = QueueStatusPlayed
 				break
 			}
@@ -1080,6 +1147,9 @@ func (h *Hub) handleQueueSkip(c *client, msg inMessage) {
 				Position:        0,
 				StartAtServerTs: h.nowMs(),
 				VideoID:         item.VideoID,
+				SourceType:      item.SourceType,
+				URL:             item.URL,
+				Title:           item.Title,
 			}
 			advanced = true
 			break
@@ -1098,6 +1168,9 @@ func (h *Hub) handleQueueSkip(c *client, msg inMessage) {
 			SenderID:        c.id,
 			ServerTs:        h.nowMs(),
 			VideoID:         room.playback.VideoID,
+			SourceType:      room.playback.SourceType,
+			URL:             room.playback.URL,
+			Title:           room.playback.Title,
 		})
 	}
 	h.broadcastQueueStateLocked(room, h.nowMs())
@@ -1371,12 +1444,15 @@ func (h *Hub) broadcastQueueStateLocked(room *room, now int64) {
 			continue
 		}
 		items = append(items, QueueItem{
-			ID:        item.ID,
-			VideoID:   item.VideoID,
-			AddedBy:   item.AddedBy,
-			Position:  item.Position,
-			VoteCount: item.VoteCount,
-			Status:    item.Status,
+			ID:         item.ID,
+			VideoID:    item.VideoID,
+			SourceType: item.SourceType,
+			URL:        item.URL,
+			Title:      item.Title,
+			AddedBy:    item.AddedBy,
+			Position:   item.Position,
+			VoteCount:  item.VoteCount,
+			Status:     item.Status,
 		})
 	}
 	message := QueueStateMessage{
@@ -1396,12 +1472,15 @@ func (h *Hub) sendQueueStateToLocked(room *room, c *client, now int64) {
 			continue
 		}
 		items = append(items, QueueItem{
-			ID:        item.ID,
-			VideoID:   item.VideoID,
-			AddedBy:   item.AddedBy,
-			Position:  item.Position,
-			VoteCount: item.VoteCount,
-			Status:    item.Status,
+			ID:         item.ID,
+			VideoID:    item.VideoID,
+			SourceType: item.SourceType,
+			URL:        item.URL,
+			Title:      item.Title,
+			AddedBy:    item.AddedBy,
+			Position:   item.Position,
+			VoteCount:  item.VoteCount,
+			Status:     item.Status,
 		})
 	}
 	h.sendToClient(c, QueueStateMessage{

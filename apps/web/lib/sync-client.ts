@@ -26,6 +26,7 @@ import {
   parseServerMessage,
   reconnectDelayMs,
 } from "./sync-protocol.ts";
+import { isValidDirectMediaUrl } from "./media.ts";
 import { isValidYouTubeVideoId } from "./youtube.ts";
 
 export type SyncStatus =
@@ -237,11 +238,9 @@ export class SyncClient {
     action: PlaybackAction,
     position: number,
     videoId?: string,
+    directMedia?: { url: string; title?: string },
   ): boolean {
     if (!Number.isFinite(position) || position < 0) {
-      return false;
-    }
-    if (videoId !== undefined && !isValidYouTubeVideoId(videoId)) {
       return false;
     }
     const message: PlaybackControlMessage = {
@@ -249,7 +248,21 @@ export class SyncClient {
       action,
       position,
     };
+    if (directMedia) {
+      if (!isValidDirectMediaUrl(directMedia.url)) {
+        return false;
+      }
+      message.sourceType = "direct";
+      message.url = directMedia.url.trim();
+      if (directMedia.title?.trim()) {
+        message.title = directMedia.title.trim().slice(0, 200);
+      }
+      return this.sendCommand(message);
+    }
     if (videoId !== undefined) {
+      if (!isValidYouTubeVideoId(videoId)) {
+        return false;
+      }
       message.videoId = videoId;
     }
     return this.sendCommand(message);
@@ -261,6 +274,20 @@ export class SyncClient {
       return false;
     }
     const message: QueueAddMessage = { type: "queue:add", videoId };
+    return this.sendCommand(message);
+  }
+
+  /** Adds a validated direct HTTP(S) audio/video URL to the room queue. */
+  sendQueueAddDirect(url: string, title?: string): boolean {
+    if (!isValidDirectMediaUrl(url)) {
+      return false;
+    }
+    const message: QueueAddMessage = {
+      type: "queue:add",
+      sourceType: "direct",
+      url: url.trim(),
+      ...(title?.trim() ? { title: title.trim().slice(0, 200) } : {}),
+    };
     return this.sendCommand(message);
   }
 

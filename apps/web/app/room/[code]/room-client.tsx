@@ -6,6 +6,7 @@ import { BrandMark } from "@/components/brand-mark";
 import { AuthButton } from "@/components/auth-button";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { DirectMediaPlayer } from "@/components/direct-media-player";
 import {
   YouTubePlayer,
   type YouTubePlayerHandle,
@@ -23,6 +24,7 @@ import {
   useSyncRoom,
   type RoomConnectionStatus,
 } from "@/lib/use-sync-room";
+import { isValidDirectMediaUrl } from "@/lib/media";
 import { extractYouTubeVideoId, isValidYouTubeVideoId } from "@/lib/youtube";
 import { getStoredAudio, setStoredAudio } from "@/lib/audio";
 import {
@@ -116,6 +118,7 @@ export function RoomClient({ code }: { code: string }) {
     snapshot,
     sendControl,
     sendQueueAdd,
+    sendQueueAddDirect,
     sendQueueVote,
     sendQueueRemove,
     sendQueueSkip,
@@ -129,6 +132,7 @@ export function RoomClient({ code }: { code: string }) {
   const [activeTab, setActiveTab] = useState<"queue" | "listeners">("queue");
   const [queueInput, setQueueInput] = useState("");
   const [queueInputError, setQueueInputError] = useState<string | null>(null);
+  const [uploadingQueueMedia, setUploadingQueueMedia] = useState(false);
   const [savedPlaylists, setSavedPlaylists] = useState<Playlist[]>([]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState("");
   const [playlistStatus, setPlaylistStatus] = useState<string | null>(null);
@@ -211,16 +215,27 @@ export function RoomClient({ code }: { code: string }) {
     };
   }, [validCode, normalizedCode, activeTab, persistedVideoId]);
 
+  const activeDirectUrl =
+    snapshot.playback?.sourceType === "direct" &&
+    snapshot.playback.url &&
+    isValidDirectMediaUrl(snapshot.playback.url)
+      ? snapshot.playback.url
+      : null;
   const activeVideoId =
-    snapshot.playback?.videoId && isValidYouTubeVideoId(snapshot.playback.videoId)
+    !activeDirectUrl &&
+    snapshot.playback?.videoId &&
+    isValidYouTubeVideoId(snapshot.playback.videoId)
       ? snapshot.playback.videoId
       : null;
-  const activeTrackTitle =
-    activeVideoId && trackTitleInfo?.videoId === activeVideoId
-      ? trackTitleInfo.title
-      : null;
+  const activeMediaTitle =
+    activeDirectUrl && snapshot.playback?.title
+      ? snapshot.playback.title
+      : activeVideoId && trackTitleInfo?.videoId === activeVideoId
+        ? trackTitleInfo.title
+        : null;
   const activeIsPlaying =
-    Boolean(activeVideoId) && snapshot.playback?.action === "play";
+    Boolean(activeVideoId || activeDirectUrl) &&
+    snapshot.playback?.action === "play";
   const canHostControl =
     validCode &&
     snapshot.status === "connected" &&
@@ -230,7 +245,10 @@ export function RoomClient({ code }: { code: string }) {
     snapshot.sessionId === snapshot.roomState.hostId;
   const hasQueuedNext = (snapshot.queue?.items ?? []).some(
     (item) =>
-      item.status === "queued" && isValidYouTubeVideoId(item.videoId),
+      item.status === "queued" &&
+      (isValidYouTubeVideoId(item.videoId) ||
+        (item.sourceType === "direct" &&
+          Boolean(item.url && isValidDirectMediaUrl(item.url)))),
   );
 
   const mediaHandlersRef = useRef<{
@@ -271,13 +289,15 @@ export function RoomClient({ code }: { code: string }) {
     if (!validCode) {
       return;
     }
-    if (!activeVideoId) {
+    if (!activeVideoId && !activeDirectUrl) {
       updateMediaSessionMetadata(null);
       updateMediaSessionPlaybackState("none");
       return;
     }
     updateMediaSessionMetadata({
-      title: activeTrackTitle ?? `YouTube · ${activeVideoId}`,
+      title:
+        activeMediaTitle ??
+        (activeVideoId ? `YouTube · ${activeVideoId}` : "Direct media"),
       artist: "MAROVE",
       album: `Room ${normalizedCode}`,
       artwork: [
@@ -289,13 +309,14 @@ export function RoomClient({ code }: { code: string }) {
   }, [
     validCode,
     activeVideoId,
-    activeTrackTitle,
+    activeDirectUrl,
+    activeMediaTitle,
     activeIsPlaying,
     normalizedCode,
   ]);
 
   useEffect(() => {
-    if (!validCode || !canHostControl || !activeVideoId) {
+    if (!validCode || !canHostControl || (!activeVideoId && !activeDirectUrl)) {
       return bindMediaSessionHandlers({});
     }
     return bindMediaSessionHandlers({
@@ -306,7 +327,7 @@ export function RoomClient({ code }: { code: string }) {
         ? () => mediaHandlersRef.current.next()
         : undefined,
     });
-  }, [validCode, canHostControl, activeVideoId, hasQueuedNext]);
+  }, [validCode, canHostControl, activeVideoId, activeDirectUrl, hasQueuedNext]);
 
   useEffect(() => {
     if (!validCode || !canHostControl) {
@@ -359,17 +380,32 @@ export function RoomClient({ code }: { code: string }) {
           return;
         }
         const data = (await response.json()) as { playlist?: Playlist };
-        const items = (data.playlist?.items ?? []).filter((item) =>
-          isValidYouTubeVideoId(item.videoId),
+        const items = (data.playlist?.items ?? []).filter(
+          (item) =>
+            (item.sourceType === "direct" &&
+              Boolean(item.mediaUrl && isValidDirectMediaUrl(item.mediaUrl))) ||
+            isValidYouTubeVideoId(item.videoId),
         );
         if (cancelled || items.length === 0) {
           return;
         }
         for (const item of items) {
-          sendQueueAdd(item.videoId);
+          if (item.sourceType === "direct" && item.mediaUrl) {
+            sendQueueAddDirect(item.mediaUrl, item.title);
+          } else {
+            sendQueueAdd(item.videoId);
+          }
         }
-        if (!activeVideoId) {
-          sendControl("pause", 0, items[0].videoId);
+        if (!activeVideoId && !activeDirectUrl) {
+          const first = items[0];
+          if (first.sourceType === "direct" && first.mediaUrl) {
+            sendControl("pause", 0, undefined, {
+              url: first.mediaUrl,
+              title: first.title,
+            });
+          } else {
+            sendControl("pause", 0, first.videoId);
+          }
         }
         setPlaylistStatus(`Loaded "${data.playlist?.name ?? "playlist"}" (${items.length} tracks).`);
         params.delete("playlist");
@@ -386,7 +422,15 @@ export function RoomClient({ code }: { code: string }) {
     return () => {
       cancelled = true;
     };
-  }, [validCode, canHostControl, activeVideoId, sendQueueAdd, sendControl]);
+  }, [
+    validCode,
+    canHostControl,
+    activeVideoId,
+    activeDirectUrl,
+    sendQueueAdd,
+    sendQueueAddDirect,
+    sendControl,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -448,7 +492,7 @@ export function RoomClient({ code }: { code: string }) {
     playback?.videoId && isValidYouTubeVideoId(playback.videoId)
       ? playback.videoId
       : null;
-  const hasVideo = videoId !== null;
+  const hasVideo = videoId !== null || activeDirectUrl !== null;
 
   const role: "host" | "listener" | "guest" | "pending" =
     snapshot.roomState && snapshot.sessionId
@@ -523,7 +567,11 @@ export function RoomClient({ code }: { code: string }) {
 
   const participants = snapshot.roomState?.participants ?? [];
   const queueItems: QueueItem[] = (snapshot.queue?.items ?? []).filter(
-    (item) => item.status !== "removed" && isValidYouTubeVideoId(item.videoId),
+    (item) =>
+      item.status !== "removed" &&
+      (isValidYouTubeVideoId(item.videoId) ||
+        (item.sourceType === "direct" &&
+          Boolean(item.url && isValidDirectMediaUrl(item.url)))),
   );
 
   function handlePlay() {
@@ -624,22 +672,70 @@ export function RoomClient({ code }: { code: string }) {
     if (!playlist) {
       return;
     }
-    const validItems = playlist.items.filter((item) =>
-      isValidYouTubeVideoId(item.videoId),
+    const validItems = playlist.items.filter(
+      (item) =>
+        (item.sourceType === "direct" &&
+          Boolean(item.mediaUrl && isValidDirectMediaUrl(item.mediaUrl))) ||
+        isValidYouTubeVideoId(item.videoId),
     );
     if (validItems.length === 0) {
-      setPlaylistStatus("This playlist has no valid YouTube tracks yet.");
+      setPlaylistStatus("This playlist has no valid tracks yet.");
       return;
     }
     for (const item of validItems) {
-      sendQueueAdd(item.videoId);
+      if (item.sourceType === "direct" && item.mediaUrl) {
+        sendQueueAddDirect(item.mediaUrl, item.title);
+      } else {
+        sendQueueAdd(item.videoId);
+      }
     }
-    if (!activeVideoId) {
-      sendControl("pause", 0, validItems[0].videoId);
+    if (!activeVideoId && !activeDirectUrl) {
+      const first = validItems[0];
+      if (first.sourceType === "direct" && first.mediaUrl) {
+        sendControl("pause", 0, undefined, {
+          url: first.mediaUrl,
+          title: first.title,
+        });
+      } else {
+        sendControl("pause", 0, first.videoId);
+      }
     }
     setPlaylistStatus(
       `Loaded "${playlist.name}" (${validItems.length} ${validItems.length === 1 ? "track" : "tracks"}).`,
     );
+  }
+
+  async function handleUploadQueueMedia(file: File | null) {
+    if (!connected || !authenticated || !file) {
+      return;
+    }
+    setUploadingQueueMedia(true);
+    setQueueInputError(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await fetch("/api/media/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        url?: string;
+        error?: string;
+      };
+      if (!response.ok || !body.url) {
+        setQueueInputError(body.error ?? "Media upload failed.");
+        return;
+      }
+      const title = file.name.replace(/\.[^.]+$/, "");
+      sendQueueAddDirect(body.url, title);
+      if (isHost && !activeVideoId && !activeDirectUrl) {
+        sendControl("pause", 0, undefined, { url: body.url, title });
+      }
+    } catch {
+      setQueueInputError("Network error while uploading media.");
+    } finally {
+      setUploadingQueueMedia(false);
+    }
   }
 
   // Auto-advance to the next queued track when the current video ends.
@@ -762,25 +858,41 @@ export function RoomClient({ code }: { code: string }) {
             </div>
 
             <div className="mt-4">
-              <YouTubePlayer
-                ref={playerRef}
-                videoId={videoId}
-                playback={playback}
-                clockOffsetMs={snapshot.calibration?.offsetMs ?? 0}
-                isHost={isHost}
-                volume={volume}
-                muted={muted}
-                onEnded={handleVideoEnded}
-                onHostPlaybackChange={handleHostPlaybackChange}
-                resyncSignal={snapshot.resumeCount}
-                onVideoTitleChange={(title) => {
-                  if (!videoId || !title) {
-                    setTrackTitleInfo(null);
-                    return;
-                  }
-                  setTrackTitleInfo({ videoId, title });
-                }}
-              />
+              {activeDirectUrl ? (
+                <DirectMediaPlayer
+                  ref={playerRef}
+                  url={activeDirectUrl}
+                  title={snapshot.playback?.title}
+                  playback={playback}
+                  clockOffsetMs={snapshot.calibration?.offsetMs ?? 0}
+                  isHost={isHost}
+                  volume={volume}
+                  muted={muted}
+                  onEnded={handleVideoEnded}
+                  onHostPlaybackChange={handleHostPlaybackChange}
+                  resyncSignal={snapshot.resumeCount}
+                />
+              ) : (
+                <YouTubePlayer
+                  ref={playerRef}
+                  videoId={videoId}
+                  playback={playback}
+                  clockOffsetMs={snapshot.calibration?.offsetMs ?? 0}
+                  isHost={isHost}
+                  volume={volume}
+                  muted={muted}
+                  onEnded={handleVideoEnded}
+                  onHostPlaybackChange={handleHostPlaybackChange}
+                  resyncSignal={snapshot.resumeCount}
+                  onVideoTitleChange={(title) => {
+                    if (!videoId || !title) {
+                      setTrackTitleInfo(null);
+                      return;
+                    }
+                    setTrackTitleInfo({ videoId, title });
+                  }}
+                />
+              )}
             </div>
 
             {snapshot.calibration && (
@@ -1229,15 +1341,33 @@ export function RoomClient({ code }: { code: string }) {
                       }
                       className={INPUT_CLASSES}
                     />
-                    <Button
-                      type="submit"
-                      variant="outline"
-                      disabled={!connected}
-                      title={!connected ? connectionReason : undefined}
-                      className="h-9 w-full rounded-lg border-neutral-300 px-3 text-xs font-semibold"
-                    >
-                      Add to queue
-                    </Button>
+                    <div className="flex gap-2">
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        disabled={!connected || uploadingQueueMedia}
+                        title={!connected ? connectionReason : undefined}
+                        className="h-9 flex-1 rounded-lg border-neutral-300 px-3 text-xs font-semibold"
+                      >
+                        Add to queue
+                      </Button>
+                      <label className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-neutral-300 bg-white px-3 text-xs font-semibold text-neutral-900 hover:bg-neutral-50">
+                        {uploadingQueueMedia
+                          ? "Uploading…"
+                          : "Upload Audio / Video"}
+                        <input
+                          type="file"
+                          accept=".mp3,.m4a,.mp4,audio/mpeg,audio/mp4,audio/x-m4a,video/mp4"
+                          disabled={!connected || uploadingQueueMedia}
+                          className="sr-only"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0] ?? null;
+                            event.target.value = "";
+                            void handleUploadQueueMedia(file);
+                          }}
+                        />
+                      </label>
+                    </div>
                     {queueInputError && (
                       <p
                         id="queue-youtube-url-error"
@@ -1265,7 +1395,9 @@ export function RoomClient({ code }: { code: string }) {
                               #{item.position + 1} · {item.status}
                             </p>
                             <p className="mt-0.5 break-all font-mono text-sm font-semibold text-neutral-950">
-                              {item.videoId}
+                              {item.sourceType === "direct"
+                                ? item.title || "Uploaded media"
+                                : item.videoId}
                             </p>
                             <p className="mt-1 truncate text-xs text-neutral-500">
                               Added by{" "}

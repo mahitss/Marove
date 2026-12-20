@@ -26,6 +26,7 @@ export function PlaylistsClient() {
   const [trackUrl, setTrackUrl] = useState("");
   const [trackTitle, setTrackTitle] = useState("");
   const [addingTrack, setAddingTrack] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
 
   const loadPlaylists = useCallback(async () => {
     setLoading(true);
@@ -172,6 +173,63 @@ export function PlaylistsClient() {
       setError("Network error while adding track.");
     } finally {
       setAddingTrack(false);
+    }
+  }
+
+  async function handleUploadTrack(file: File | null) {
+    if (!activeId || !file) {
+      return;
+    }
+    setUploadingMedia(true);
+    setError(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const uploadRes = await fetch("/api/media/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const uploadBody = (await uploadRes.json().catch(() => ({}))) as {
+        url?: string;
+        filename?: string;
+        error?: string;
+      };
+      if (!uploadRes.ok || !uploadBody.url) {
+        setError(uploadBody.error ?? "Upload failed.");
+        return;
+      }
+      const response = await fetch(`/api/playlists/${activeId}/items`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          sourceType: "direct",
+          mediaUrl: uploadBody.url,
+          title: trackTitle.trim() || file.name.replace(/\.[^.]+$/, ""),
+        }),
+      });
+      const body = (await response.json().catch(() => ({}))) as {
+        item?: PlaylistItem;
+        error?: string;
+      };
+      if (!response.ok || !body.item) {
+        setError(body.error ?? "Could not save uploaded track to playlist.");
+        return;
+      }
+      setTrackTitle("");
+      setPlaylists((prev) =>
+        prev.map((playlist) =>
+          playlist.id === activeId
+            ? { ...playlist, items: [...playlist.items, body.item!] }
+            : playlist,
+        ),
+      );
+    } catch {
+      setError("Network error while uploading media.");
+    } finally {
+      setUploadingMedia(false);
     }
   }
 
@@ -394,7 +452,7 @@ export function PlaylistsClient() {
 
                   <form
                     onSubmit={handleAddTrack}
-                    className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,180px)_auto]"
+                    className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,180px)_auto_auto]"
                   >
                     <input
                       type="text"
@@ -415,11 +473,25 @@ export function PlaylistsClient() {
                     />
                     <Button
                       type="submit"
-                      disabled={addingTrack}
+                      disabled={addingTrack || uploadingMedia}
                       className="h-10 shrink-0 rounded-lg px-4 text-xs font-semibold"
                     >
                       {addingTrack ? "Adding…" : "Add track"}
                     </Button>
+                    <label className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-neutral-300 bg-white px-3 text-xs font-semibold text-neutral-900 hover:bg-neutral-50">
+                      {uploadingMedia ? "Uploading…" : "Upload Audio / Video"}
+                      <input
+                        type="file"
+                        accept=".mp3,.m4a,.mp4,audio/mpeg,audio/mp4,audio/x-m4a,video/mp4"
+                        disabled={uploadingMedia}
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] ?? null;
+                          e.target.value = "";
+                          void handleUploadTrack(file);
+                        }}
+                      />
+                    </label>
                   </form>
 
                   {activePlaylist.items.length === 0 ? (
@@ -442,7 +514,9 @@ export function PlaylistsClient() {
                                 {item.title}
                               </p>
                               <p className="font-mono text-xs text-neutral-500">
-                                {item.videoId}
+                                {item.sourceType === "direct"
+                                  ? "Direct audio/video"
+                                  : item.videoId}
                               </p>
                             </div>
                           </div>

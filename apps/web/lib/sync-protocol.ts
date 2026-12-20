@@ -38,6 +38,9 @@ export type QueueItemStatus = "queued" | "playing" | "played" | "removed";
 export type QueueItem = {
   id: string;
   videoId: string;
+  sourceType?: "youtube" | "direct";
+  url?: string;
+  title?: string;
   addedBy: string;
   position: number;
   voteCount: number;
@@ -104,6 +107,9 @@ export type PlaybackSyncMessage = {
   senderId: string;
   serverTs: number;
   videoId?: string;
+  sourceType?: "youtube" | "direct";
+  url?: string;
+  title?: string;
 };
 
 export type ServerMessage =
@@ -139,11 +145,17 @@ export type PlaybackControlMessage = {
   action: PlaybackAction;
   position: number;
   videoId?: string;
+  sourceType?: "youtube" | "direct";
+  url?: string;
+  title?: string;
 };
 
 export type QueueAddMessage = {
   type: "queue:add";
-  videoId: string;
+  videoId?: string;
+  sourceType?: "youtube" | "direct";
+  url?: string;
+  title?: string;
 };
 
 export type QueueVoteMessage = {
@@ -233,13 +245,29 @@ export function isRateLimitedError(message: ErrorMessage): boolean {
   );
 }
 
+function isValidDirectUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value.trim());
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 function parseQueueItem(value: unknown): QueueItem | null {
   if (!isRecord(value)) {
     return null;
   }
   if (
     !isNonEmptyString(value.id) ||
-    !isValidVideoId(value.videoId) ||
     !isNonEmptyString(value.addedBy) ||
     !isFiniteNumber(value.position) ||
     value.position < 0 ||
@@ -248,7 +276,29 @@ function parseQueueItem(value: unknown): QueueItem | null {
   ) {
     return null;
   }
-  return {
+  if (value.sourceType === "direct") {
+    if (!isValidDirectUrl(value.url)) {
+      return null;
+    }
+    const item: QueueItem = {
+      id: value.id,
+      videoId: "",
+      sourceType: "direct",
+      url: value.url.trim(),
+      addedBy: value.addedBy,
+      position: value.position,
+      voteCount: value.voteCount,
+      status: value.status,
+    };
+    if (isNonEmptyString(value.title)) {
+      item.title = value.title;
+    }
+    return item;
+  }
+  if (!isValidVideoId(value.videoId)) {
+    return null;
+  }
+  const item: QueueItem = {
     id: value.id,
     videoId: value.videoId,
     addedBy: value.addedBy,
@@ -256,6 +306,10 @@ function parseQueueItem(value: unknown): QueueItem | null {
     voteCount: value.voteCount,
     status: value.status,
   };
+  if (value.sourceType === "youtube") {
+    item.sourceType = "youtube";
+  }
+  return item;
 }
 
 function parsePlaybackState(value: unknown): PlaybackState | null {
@@ -276,8 +330,17 @@ function parsePlaybackState(value: unknown): PlaybackState | null {
     position: value.position,
     startAtServerTs: value.startAtServerTs,
   };
-  if (isValidVideoId(value.videoId)) {
+  if (value.sourceType === "direct" && isValidDirectUrl(value.url)) {
+    playback.sourceType = "direct";
+    playback.url = value.url.trim();
+    if (isNonEmptyString(value.title)) {
+      playback.title = value.title;
+    }
+  } else if (isValidVideoId(value.videoId)) {
     playback.videoId = value.videoId;
+    if (value.sourceType === "youtube") {
+      playback.sourceType = "youtube";
+    }
   }
   return playback;
 }
@@ -388,8 +451,17 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         senderId: decoded.senderId,
         serverTs: decoded.serverTs,
       };
-      if (isValidVideoId(decoded.videoId)) {
+      if (decoded.sourceType === "direct" && isValidDirectUrl(decoded.url)) {
+        message.sourceType = "direct";
+        message.url = decoded.url.trim();
+        if (isNonEmptyString(decoded.title)) {
+          message.title = decoded.title;
+        }
+      } else if (isValidVideoId(decoded.videoId)) {
         message.videoId = decoded.videoId;
+        if (decoded.sourceType === "youtube") {
+          message.sourceType = "youtube";
+        }
       }
       return message;
     }

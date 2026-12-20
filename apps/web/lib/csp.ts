@@ -101,6 +101,7 @@ export function buildContentSecurityPolicy(options: CspOptions = {}): string {
     ["script-src", scriptSources],
     ["style-src", ["'self'", "'unsafe-inline'"]],
     ["img-src", ["'self'", "data:", ...YOUTUBE_IMAGE_ORIGINS]],
+    ["media-src", ["'self'", "https:", "blob:"]],
     ["font-src", ["'self'", "data:"]],
     ["frame-src", [...YOUTUBE_FRAME_ORIGINS]],
     ["connect-src", connectSources],

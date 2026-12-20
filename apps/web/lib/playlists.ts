@@ -1,3 +1,4 @@
+import { isValidDirectMediaUrl } from "./media.ts";
 import { supabaseAnonKey, supabaseBaseUrl } from "./supabase/rest.ts";
 import { extractYouTubeVideoId, isValidYouTubeVideoId } from "./youtube.ts";
 
@@ -11,6 +12,8 @@ export interface PlaylistItem {
   id: string;
   playlistId: string;
   videoId: string;
+  sourceType?: "youtube" | "direct";
+  mediaUrl?: string;
   title: string;
   position: number;
   createdAt: string;
@@ -72,10 +75,45 @@ export function sanitizePlaylistTitle(raw: unknown, videoId: string): string {
 export function validatePlaylistItemInput(raw: {
   urlOrId?: unknown;
   videoId?: unknown;
+  sourceType?: unknown;
+  mediaUrl?: unknown;
+  url?: unknown;
   title?: unknown;
 }):
-  | { ok: true; videoId: string; title: string }
+  | {
+      ok: true;
+      sourceType: "youtube" | "direct";
+      videoId: string | null;
+      mediaUrl: string | null;
+      title: string;
+    }
   | { ok: false; error: string } {
+  if (raw.sourceType === "direct") {
+    const candidateUrl =
+      typeof raw.mediaUrl === "string"
+        ? raw.mediaUrl
+        : typeof raw.url === "string"
+          ? raw.url
+          : "";
+    if (!isValidDirectMediaUrl(candidateUrl)) {
+      return {
+        ok: false,
+        error: "Direct media URL must be a valid http(s) URL.",
+      };
+    }
+    const cleanUrl = candidateUrl.trim();
+    const derivedTitle =
+      typeof raw.title === "string" && raw.title.trim().length > 0
+        ? raw.title.trim().slice(0, MAX_PLAYLIST_TITLE_LENGTH)
+        : "Uploaded media";
+    return {
+      ok: true,
+      sourceType: "direct",
+      videoId: null,
+      mediaUrl: cleanUrl,
+      title: derivedTitle,
+    };
+  }
   const candidate =
     typeof raw.videoId === "string"
       ? raw.videoId
@@ -91,7 +129,9 @@ export function validatePlaylistItemInput(raw: {
   }
   return {
     ok: true,
+    sourceType: "youtube",
     videoId,
+    mediaUrl: null,
     title: sanitizePlaylistTitle(raw.title, videoId),
   };
 }
@@ -149,18 +189,42 @@ function restHeaders(
 function mapPlaylistItemRow(row: Record<string, unknown>): PlaylistItem | null {
   const id = typeof row.id === "string" ? row.id : "";
   const playlistId = typeof row.playlist_id === "string" ? row.playlist_id : "";
+  const sourceType = row.source_type === "direct" ? "direct" : "youtube";
   const videoId = typeof row.video_id === "string" ? row.video_id : "";
+  const mediaUrl = typeof row.media_url === "string" ? row.media_url : "";
   const position =
     typeof row.position === "number" && Number.isFinite(row.position)
       ? Math.max(0, Math.floor(row.position))
       : 0;
-  if (!id || !playlistId || !isValidYouTubeVideoId(videoId)) {
+  if (!id || !playlistId) {
+    return null;
+  }
+  if (sourceType === "direct") {
+    if (!isValidDirectMediaUrl(mediaUrl)) {
+      return null;
+    }
+    return {
+      id,
+      playlistId,
+      videoId: "",
+      sourceType: "direct",
+      mediaUrl,
+      title:
+        typeof row.title === "string" && row.title.trim().length > 0
+          ? row.title.trim()
+          : "Uploaded media",
+      position,
+      createdAt: typeof row.created_at === "string" ? row.created_at : "",
+    };
+  }
+  if (!isValidYouTubeVideoId(videoId)) {
     return null;
   }
   return {
     id,
     playlistId,
     videoId,
+    sourceType: "youtube",
     title:
       typeof row.title === "string" && row.title.trim().length > 0
         ? row.title.trim()
@@ -205,7 +269,7 @@ export async function listUserPlaylists(
   const fetchFn = options.fetchImpl ?? fetch;
   const query = new URLSearchParams({
     select:
-      "id,name,created_at,updated_at,playlist_items(id,playlist_id,video_id,title,position,created_at)",
+      "id,name,created_at,updated_at,playlist_items(id,playlist_id,video_id,source_type,media_url,title,position,created_at)",
     order: "created_at.desc",
   });
   let response: Response;
@@ -253,7 +317,7 @@ export async function getUserPlaylistById(
   const query = new URLSearchParams({
     id: `eq.${playlistId}`,
     select:
-      "id,name,created_at,updated_at,playlist_items(id,playlist_id,video_id,title,position,created_at)",
+      "id,name,created_at,updated_at,playlist_items(id,playlist_id,video_id,source_type,media_url,title,position,created_at)",
     limit: "1",
   });
   let response: Response;
@@ -369,7 +433,14 @@ export async function deleteUserPlaylist(
 export async function addPlaylistItem(
   userId: string,
   playlistId: string,
-  input: { urlOrId?: unknown; videoId?: unknown; title?: unknown },
+  input: {
+    urlOrId?: unknown;
+    videoId?: unknown;
+    sourceType?: unknown;
+    mediaUrl?: unknown;
+    url?: unknown;
+    title?: unknown;
+  },
   options: PlaylistRequestOptions,
 ): Promise<{ item: PlaylistItem } | PlaylistError> {
   if (!isValidUuid(playlistId)) {
@@ -435,7 +506,10 @@ export async function addPlaylistItem(
       body: JSON.stringify({
         playlist_id: playlistId,
         user_id: userId,
-        video_id: checked.videoId,
+        source_type: checked.sourceType,
+        ...(checked.sourceType === "direct"
+          ? { video_id: null, media_url: checked.mediaUrl }
+          : { video_id: checked.videoId, media_url: null }),
         title: checked.title,
         position: nextPosition,
       }),

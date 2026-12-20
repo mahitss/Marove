@@ -47,6 +47,12 @@ const (
 	QueueStatusRemoved = "removed"
 )
 
+// Media source types supported by rooms and queues.
+const (
+	SourceTypeYouTube = "youtube"
+	SourceTypeDirect  = "direct"
+)
+
 // AuthExchangeMessage is the client's first frame when authenticated. It
 // carries a single-use opaque ticket minted by /v1/auth/ws-ticket. The ticket
 // is never placed in a URL or query string.
@@ -66,23 +72,29 @@ type AuthResult struct {
 
 // QueueItem is an entry in a room's collaborative queue.
 type QueueItem struct {
-	ID        string `json:"id"`
-	VideoID   string `json:"videoId"`
-	AddedBy   string `json:"addedBy"`
-	Position  int    `json:"position"`
-	VoteCount int    `json:"voteCount"`
-	Status    string `json:"status"`
+	ID         string `json:"id"`
+	VideoID    string `json:"videoId,omitempty"`
+	SourceType string `json:"sourceType,omitempty"`
+	URL        string `json:"url,omitempty"`
+	Title      string `json:"title,omitempty"`
+	AddedBy    string `json:"addedBy"`
+	Position   int    `json:"position"`
+	VoteCount  int    `json:"voteCount"`
+	Status     string `json:"status"`
 }
 
 // queueItem is the internal representation with vote tracking.
 type queueItem struct {
-	ID        string
-	VideoID   string
-	AddedBy   string
-	Position  int
-	VoteCount int
-	Status    string
-	Votes     map[string]string // userID -> direction (up/down)
+	ID         string
+	VideoID    string
+	SourceType string
+	URL        string
+	Title      string
+	AddedBy    string
+	Position   int
+	VoteCount  int
+	Status     string
+	Votes      map[string]string // userID -> direction (up/down)
 }
 
 // QueueStateMessage is broadcast to every room member whenever the queue
@@ -95,10 +107,13 @@ type QueueStateMessage struct {
 	ServerTs int64       `json:"serverTs"`
 }
 
-// QueueAddMessage is sent by a client to add a video to the room queue.
+// QueueAddMessage is sent by a client to add a video or direct media track to the room queue.
 type QueueAddMessage struct {
-	Type    string `json:"type"`
-	VideoID string `json:"videoId"`
+	Type       string `json:"type"`
+	VideoID    string `json:"videoId,omitempty"`
+	SourceType string `json:"sourceType,omitempty"`
+	URL        string `json:"url,omitempty"`
+	Title      string `json:"title,omitempty"`
 }
 
 // QueueVoteMessage is sent by a client to vote on a queue item.
@@ -166,6 +181,9 @@ type PlaybackState struct {
 	Position        float64 `json:"position"`
 	StartAtServerTs int64   `json:"startAtServerTs"`
 	VideoID         string  `json:"videoId,omitempty"`
+	SourceType      string  `json:"sourceType,omitempty"`
+	URL             string  `json:"url,omitempty"`
+	Title           string  `json:"title,omitempty"`
 }
 
 // RoomStateMessage is a full authoritative room snapshot. Revision increases
@@ -193,6 +211,9 @@ type PlaybackSyncMessage struct {
 	SenderID        string  `json:"senderId"`
 	ServerTs        int64   `json:"serverTs"`
 	VideoID         string  `json:"videoId,omitempty"`
+	SourceType      string  `json:"sourceType,omitempty"`
+	URL             string  `json:"url,omitempty"`
+	Title           string  `json:"title,omitempty"`
 }
 
 // inMessage is the client-to-server envelope. Unknown fields (for example
@@ -207,6 +228,12 @@ type inMessage struct {
 	// VideoID optionally selects the YouTube video for the room. It must be an
 	// exact 11-character YouTube video ID, never a raw URL.
 	VideoID string `json:"videoId,omitempty"`
+	// SourceType is "youtube" (default) or "direct" for uploaded audio/video files.
+	SourceType string `json:"sourceType,omitempty"`
+	// URL is the playable HTTP(S) URL for direct media tracks.
+	URL string `json:"url,omitempty"`
+	// Title is an optional display title for direct media tracks.
+	Title string `json:"title,omitempty"`
 	// Ticket is an opaque single-use auth ticket sent as the first frame.
 	Ticket string `json:"ticket,omitempty"`
 	// ItemID targets a specific queue item for vote/remove operations.
