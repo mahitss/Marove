@@ -531,6 +531,14 @@ export function RoomClient({ code }: { code: string }) {
     handleQueueSkip();
   }
 
+  function handleHostPlaybackChange(action: "play" | "pause", position: number) {
+    if (!isHost || !connected || !authenticated || !hasVideo) {
+      return;
+    }
+    const safePosition = Number.isFinite(position) && position > 0 ? position : 0;
+    sendControl(action, safePosition);
+  }
+
   const connectionStatusLine = connectionLabel(
     snapshot.status,
     snapshot.reconnectAttempt,
@@ -643,6 +651,7 @@ export function RoomClient({ code }: { code: string }) {
                 volume={volume}
                 muted={muted}
                 onEnded={handleVideoEnded}
+                onHostPlaybackChange={handleHostPlaybackChange}
                 resyncSignal={snapshot.resumeCount}
                 onVideoTitleChange={(title) => {
                   if (!videoId || !title) {

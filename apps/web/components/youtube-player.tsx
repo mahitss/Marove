@@ -236,6 +236,8 @@ type YouTubePlayerProps = {
   muted?: boolean;
   /** Fired once when the video reaches its end (ENDED state). */
   onEnded?: () => void;
+  /** Fired when the Host directly clicks pause/play inside the YouTube iframe. */
+  onHostPlaybackChange?: (action: "play" | "pause", position: number) => void;
   /** Incremented by the room hook on wake-up/resume to force an immediate seek. */
   resyncSignal?: number;
   /** Reports the loaded YouTube video title when available for Media Session. */
@@ -258,6 +260,7 @@ export function YouTubePlayer({
   volume,
   muted,
   onEnded,
+  onHostPlaybackChange,
   resyncSignal = 0,
   onVideoTitleChange,
 }: YouTubePlayerProps) {
@@ -304,13 +307,15 @@ export function YouTubePlayer({
   const volumeLevelRef = useRef(volumeLevel);
   const isMutedRef = useRef(isMuted);
   const onEndedRef = useRef(onEnded);
+  const onHostPlaybackChangeRef = useRef(onHostPlaybackChange);
   const onVideoTitleChangeRef = useRef(onVideoTitleChange);
   useEffect(() => {
     volumeLevelRef.current = volumeLevel;
     isMutedRef.current = isMuted;
     onEndedRef.current = onEnded;
+    onHostPlaybackChangeRef.current = onHostPlaybackChange;
     onVideoTitleChangeRef.current = onVideoTitleChange;
-  }, [volumeLevel, isMuted, onEnded, onVideoTitleChange]);
+  }, [volumeLevel, isMuted, onEnded, onHostPlaybackChange, onVideoTitleChange]);
 
   const [viewState, setViewState] = useState<"loading" | "ready" | "error">("loading");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -721,6 +726,9 @@ export function YouTubePlayer({
               }
               const newState = event.data;
               playerStateRef.current = newState;
+              const isSuppressed =
+                cuePendingRef.current ||
+                Date.now() < ignoreStateChangeUntilRef.current;
               if (newState === YT_STATE.PLAYING) {
                 clearActivationTimer();
                 setNeedsActivation(false);
@@ -728,6 +736,17 @@ export function YouTubePlayer({
                 error2RecoveryAttemptedForRef.current = null;
                 // Allow onEnded to fire again for the next play session.
                 endedFiredRef.current = false;
+                if (
+                  !isSuppressed &&
+                  isHostRef.current &&
+                  playbackRef.current &&
+                  playbackRef.current.action !== "play"
+                ) {
+                  const pos = sanitizeSeekSeconds(
+                    safeGetCurrentTime(event.target),
+                  );
+                  onHostPlaybackChangeRef.current?.("play", pos);
+                }
                 try {
                   const title = event.target.getVideoData?.()?.title?.trim();
                   if (title) {
@@ -736,6 +755,17 @@ export function YouTubePlayer({
                 } catch {
                   // Video metadata is best-effort for Media Session display.
                 }
+              }
+              if (
+                newState === YT_STATE.PAUSED &&
+                !isSuppressed &&
+                isHostRef.current &&
+                playbackRef.current?.action === "play"
+              ) {
+                const pos = sanitizeSeekSeconds(
+                  safeGetCurrentTime(event.target),
+                );
+                onHostPlaybackChangeRef.current?.("pause", pos);
               }
               if (newState === YT_STATE.CUED) {
                 try {
@@ -1095,6 +1125,14 @@ export function YouTubePlayer({
           className="absolute inset-0 [&_iframe]:absolute [&_iframe]:inset-0 [&_iframe]:h-full [&_iframe]:w-full"
         />
 
+        {/* Host-only mode: prevent Listeners from accidentally pausing locally inside the iframe. */}
+        {!isHost && normalizedVideoId && viewState === "ready" && !needsActivation && (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 z-10 cursor-default bg-transparent"
+          />
+        )}
+
         {!normalizedVideoId && viewState !== "error" && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center text-sm font-medium text-white/70">
             {viewState === "loading"
@@ -1113,7 +1151,7 @@ export function YouTubePlayer({
         )}
 
         {needsActivation && normalizedVideoId && viewState === "ready" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-neutral-950/80 px-6 text-center backdrop-blur-xs">
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-neutral-950/80 px-6 text-center backdrop-blur-xs">
             <p className="max-w-sm text-sm font-medium leading-6 text-white">
               Tap below to join audio and sync playback with the host.
             </p>
