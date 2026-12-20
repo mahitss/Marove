@@ -73,10 +73,16 @@ test("media session metadata and playback state update accurately", () => {
 });
 
 test("bindMediaSessionHandlers registers handlers, ignores unsupported actions, and clears on cleanup", () => {
-  const registered = new Map<string, (() => void) | null>();
+  const registered = new Map<
+    string,
+    ((details?: { seekTime?: number }) => void) | null
+  >();
   const session = {
     metadata: null as MediaMetadata | null,
-    setActionHandler(action: "play" | "pause" | "nexttrack", handler: (() => void) | null) {
+    setActionHandler(
+      action: "play" | "pause" | "nexttrack" | "seekto",
+      handler: ((details?: { seekTime?: number }) => void) | null,
+    ) {
       if (action === "nexttrack") {
         throw new TypeError("unsupported action");
       }
@@ -86,6 +92,7 @@ test("bindMediaSessionHandlers registers handlers, ignores unsupported actions, 
 
   let played = 0;
   let paused = 0;
+  const seeks: number[] = [];
   const cleanup = bindMediaSessionHandlers(
     {
       onPlay: () => {
@@ -94,6 +101,9 @@ test("bindMediaSessionHandlers registers handlers, ignores unsupported actions, 
       onPause: () => {
         paused += 1;
       },
+      onSeekTo: (seconds) => {
+        seeks.push(seconds);
+      },
       onNextTrack: () => {},
     },
     { mediaSession: session },
@@ -101,10 +111,16 @@ test("bindMediaSessionHandlers registers handlers, ignores unsupported actions, 
 
   registered.get("play")?.();
   registered.get("pause")?.();
+  registered.get("seekto")?.({ seekTime: 42.5 });
+  registered.get("seekto")?.({ seekTime: -5 });
+  registered.get("seekto")?.({ seekTime: Number.NaN });
+  registered.get("seekto")?.(undefined);
   assert.equal(played, 1);
   assert.equal(paused, 1);
+  assert.deepEqual(seeks, [42.5]);
 
   cleanup();
   assert.equal(registered.get("play"), null);
   assert.equal(registered.get("pause"), null);
+  assert.equal(registered.get("seekto"), null);
 });

@@ -232,10 +232,12 @@ export function RoomClient({ code }: { code: string }) {
     play: () => void;
     pause: () => void;
     next: () => void;
+    seekTo: (seconds: number) => void;
   }>({
     play: () => {},
     pause: () => {},
     next: () => {},
+    seekTo: () => {},
   });
 
   useEffect(() => {
@@ -250,6 +252,12 @@ export function RoomClient({ code }: { code: string }) {
       },
       next: () => {
         sendQueueSkip();
+      },
+      seekTo: (seconds: number) => {
+        if (!Number.isFinite(seconds) || seconds < 0) {
+          return;
+        }
+        sendControl("seek", seconds);
       },
     };
   }, [sendControl, sendQueueSkip]);
@@ -288,6 +296,7 @@ export function RoomClient({ code }: { code: string }) {
     return bindMediaSessionHandlers({
       onPlay: () => mediaHandlersRef.current.play(),
       onPause: () => mediaHandlersRef.current.pause(),
+      onSeekTo: (seconds) => mediaHandlersRef.current.seekTo(seconds),
       onNextTrack: hasQueuedNext
         ? () => mediaHandlersRef.current.next()
         : undefined,

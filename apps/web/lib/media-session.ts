@@ -13,14 +13,19 @@ export type MediaSessionHandlers = {
   onPlay?: () => void;
   onPause?: () => void;
   onNextTrack?: () => void;
+  onSeekTo?: (seekTimeSeconds: number) => void;
 };
+
+type MediaSessionAction = "play" | "pause" | "nexttrack" | "seekto";
+
+type MediaSessionActionHandler = (details?: { seekTime?: number }) => void;
 
 type MediaSessionLike = {
   metadata: MediaMetadata | null;
   playbackState?: "none" | "paused" | "playing";
   setActionHandler(
-    action: "play" | "pause" | "nexttrack",
-    handler: (() => void) | null,
+    action: MediaSessionAction,
+    handler: MediaSessionActionHandler | null,
   ): void;
 };
 
@@ -96,8 +101,9 @@ export function updateMediaSessionPlaybackState(
 }
 
 /**
- * Registers Media Session action handlers (`play`, `pause`, `nexttrack`) and
- * returns a cleanup function that clears them. Unsupported actions are ignored.
+ * Registers Media Session action handlers (`play`, `pause`, `nexttrack`,
+ * `seekto`) and returns a cleanup function that clears them. Unsupported
+ * actions are ignored.
  */
 export function bindMediaSessionHandlers(
   handlers: MediaSessionHandlers,
@@ -108,17 +114,27 @@ export function bindMediaSessionHandlers(
     return () => {};
   }
 
-  const actions: Array<
-    ["play" | "pause" | "nexttrack", (() => void) | undefined]
-  > = [
-    ["play", handlers.onPlay],
-    ["pause", handlers.onPause],
-    ["nexttrack", handlers.onNextTrack],
-  ];
+  const seekHandler: MediaSessionActionHandler | null = handlers.onSeekTo
+    ? (details) => {
+        const raw = details?.seekTime;
+        if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+          return;
+        }
+        handlers.onSeekTo?.(raw);
+      }
+    : null;
+
+  const actions: Array<[MediaSessionAction, MediaSessionActionHandler | null]> =
+    [
+      ["play", handlers.onPlay ?? null],
+      ["pause", handlers.onPause ?? null],
+      ["nexttrack", handlers.onNextTrack ?? null],
+      ["seekto", seekHandler],
+    ];
 
   for (const [action, handler] of actions) {
     try {
-      session.setActionHandler(action, handler ?? null);
+      session.setActionHandler(action, handler);
     } catch {
       // Ignore action types unsupported by the current browser/OS.
     }
