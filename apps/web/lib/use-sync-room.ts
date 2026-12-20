@@ -256,9 +256,10 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
               position: message.position,
               startAtServerTs: message.startAtServerTs,
             };
-            const resolvedVideoId = message.videoId ?? previous.playback?.videoId;
-            if (resolvedVideoId) {
-              playback.videoId = resolvedVideoId;
+            const candidateVideoId =
+              message.videoId ?? previous.playback?.videoId;
+            if (candidateVideoId && isValidYouTubeVideoId(candidateVideoId)) {
+              playback.videoId = candidateVideoId;
             }
             return {
               ...previous,

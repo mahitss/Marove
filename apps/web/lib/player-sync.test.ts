@@ -4,10 +4,13 @@ import test from "node:test";
 import {
   MAX_SCHEDULE_DELAY_MS,
   YT_PLAYER_STATE,
+  buildYouTubePlayerVars,
   computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
   reconcilePausedFrame,
+  sanitizeSeekSeconds,
+  sanitizeStartSeconds,
   syncPlayerFromGesture,
   type SyncablePlayer,
 } from "./player-sync.ts";
@@ -150,21 +153,57 @@ test("host seek preserves paused/playing state and aligns exact timestamp", () =
   assert.deepEqual(playing.calls, ["seek:96.5", "play"]);
 });
 
-test("computeCueStartSeconds uses exact paused position and advancing play position", () => {
+test("computeCueStartSeconds returns sanitized integer startSeconds", () => {
   assert.equal(
     computeCueStartSeconds(
       { action: "pause", position: 33.5, startAtServerTs: 10_000 },
       50_000,
     ),
-    33.5,
+    33,
   );
   assert.equal(
     computeCueStartSeconds(
       { action: "play", position: 20, startAtServerTs: 10_000 },
-      25_000,
+      25_800,
     ),
     35,
   );
+  assert.equal(
+    computeCueStartSeconds(
+      { action: "pause", position: Number.NaN, startAtServerTs: 10_000 },
+      25_000,
+    ),
+    0,
+  );
+  assert.equal(
+    computeCueStartSeconds(
+      { action: "pause", position: -12, startAtServerTs: 10_000 },
+      25_000,
+    ),
+    0,
+  );
+});
+
+test("buildYouTubePlayerVars keeps clean non-deprecated params and guards origin", () => {
+  const httpsVars = buildYouTubePlayerVars("https://marove.vercel.app");
+  assert.equal(httpsVars.enablejsapi, 1);
+  assert.equal(httpsVars.playsinline, 1);
+  assert.equal(httpsVars.rel, 0);
+  assert.equal(httpsVars.origin, "https://marove.vercel.app");
+  assert.equal("modestbranding" in httpsVars, false);
+
+  const nullOriginVars = buildYouTubePlayerVars("null");
+  assert.equal("origin" in nullOriginVars, false);
+  assert.equal(nullOriginVars.enablejsapi, 1);
+});
+
+test("sanitizeSeekSeconds and sanitizeStartSeconds reject non-finite and negative values", () => {
+  for (const bad of [Number.NaN, -1, -0.001, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]) {
+    assert.equal(sanitizeSeekSeconds(bad), 0);
+    assert.equal(sanitizeStartSeconds(bad), 0);
+  }
+  assert.equal(sanitizeSeekSeconds(42.75), 42.75);
+  assert.equal(sanitizeStartSeconds(42.75), 42);
 });
 
 test("syncPlayerFromGesture unmutes, seeks to expected timestamp, and plays", () => {
@@ -211,4 +250,26 @@ test("reconcilePausedFrame re-seeks once if settled drift exceeds 0.15s", () => 
     false,
   );
   assert.deepEqual(aligned.calls, []);
+});
+
+test("executeRemotePlayback sanitizes NaN and negative positions before seekTo", () => {
+  const nanCase = makeMockPlayer(10);
+  const nanResult = executeRemotePlayback({
+    player: nanCase.player,
+    playback: { action: "pause", position: Number.NaN, startAtServerTs: 10_000 },
+    playerState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 10_000,
+  });
+  assert.equal(nanResult.soughtTo, 0);
+  assert.deepEqual(nanCase.calls, ["pause", "seek:0"]);
+
+  const negCase = makeMockPlayer(10);
+  const negResult = executeRemotePlayback({
+    player: negCase.player,
+    playback: { action: "seek", position: -5, startAtServerTs: 10_000 },
+    playerState: YT_PLAYER_STATE.PAUSED,
+    serverNowMs: 10_000,
+  });
+  assert.equal(negResult.soughtTo, 0);
+  assert.deepEqual(negCase.calls, ["seek:0"]);
 });

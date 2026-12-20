@@ -23,7 +23,10 @@ export function computeExpectedPosition(
   serverNowMs: number,
   isPlaying: boolean,
 ): number {
-  const base = Math.max(0, playback.position);
+  const base =
+    Number.isFinite(playback.position) && playback.position > 0
+      ? playback.position
+      : 0;
   if (playback.action === "pause") {
     return base;
   }

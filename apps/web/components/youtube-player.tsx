@@ -19,10 +19,13 @@ import {
   PAUSED_SETTLE_DELAY_MS,
   SEEK_DEADBAND_SECONDS,
   YT_PLAYER_STATE as YT_STATE,
+  buildYouTubePlayerVars,
   computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
   reconcilePausedFrame,
+  sanitizeSeekSeconds,
+  sanitizeStartSeconds,
   syncPlayerFromGesture,
 } from "@/lib/player-sync";
 import { clampVolume, getStoredAudio, setStoredAudio } from "@/lib/audio";
@@ -265,6 +268,8 @@ export function YouTubePlayer({
   const applyTimerRef = useRef<number | null>(null);
   const pausedSettleTimerRef = useRef<number | null>(null);
   const activationTimerRef = useRef<number | null>(null);
+  const playerVarsRef = useRef<Record<string, string | number> | null>(null);
+  const error2RecoveryAttemptedForRef = useRef<string | null>(null);
   const cuePendingRef = useRef(false);
   const lastAppliedPlaybackRef = useRef<PlaybackState | null>(null);
   const lastSeekAtRef = useRef(0);
@@ -374,10 +379,13 @@ export function YouTubePlayer({
 
       if (loadedVideoIdRef.current !== targetVideoId) {
         loadedVideoIdRef.current = targetVideoId;
+        error2RecoveryAttemptedForRef.current = null;
         cuePendingRef.current = true;
         setRuntimeError(null);
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
-        const startSeconds = computeCueStartSeconds(nextPlayback, serverNow);
+        const startSeconds = sanitizeStartSeconds(
+          computeCueStartSeconds(nextPlayback, serverNow),
+        );
         try {
           player.cueVideoById({
             videoId: targetVideoId,
@@ -425,7 +433,7 @@ export function YouTubePlayer({
         if (nextPlayback.action === "play") {
           scheduleActivationCheck();
         } else if (nextPlayback.action === "pause") {
-          const targetTime = Math.max(0, nextPlayback.position);
+          const targetTime = sanitizeSeekSeconds(nextPlayback.position);
           const pausedVideoId = nextPlayback.videoId;
           pausedSettleTimerRef.current = window.setTimeout(() => {
             pausedSettleTimerRef.current = null;
@@ -562,19 +570,12 @@ export function YouTubePlayer({
         if (cancelled) {
           return;
         }
+        const playerVars = buildYouTubePlayerVars(window.location.origin);
+        playerVarsRef.current = playerVars;
         const player = new api.Player(mount.id, {
           width: "100%",
           height: "100%",
-          playerVars: {
-            controls: 0,
-            disablekb: 1,
-            fs: 0,
-            iv_load_policy: 3,
-            modestbranding: 1,
-            playsinline: 1,
-            rel: 0,
-            origin: window.location.origin,
-          },
+          playerVars,
           events: {
             onReady: (event) => {
               if (cancelled) {
@@ -613,6 +614,8 @@ export function YouTubePlayer({
               if (newState === YT_STATE.PLAYING) {
                 clearActivationTimer();
                 setNeedsActivation(false);
+                setRuntimeError(null);
+                error2RecoveryAttemptedForRef.current = null;
                 // Allow onEnded to fire again for the next play session.
                 endedFiredRef.current = false;
                 try {
@@ -646,6 +649,56 @@ export function YouTubePlayer({
             onError: (event) => {
               if (cancelled) {
                 return;
+              }
+              if (event.data === 2) {
+                const offendingVideoId =
+                  videoIdRef.current ?? loadedVideoIdRef.current;
+                console.warn(
+                  "[MAROVE YouTubePlayer] Error 2 (invalid player parameters)",
+                  {
+                    videoId: offendingVideoId,
+                    playerVars: playerVarsRef.current,
+                    playback: playbackRef.current,
+                  },
+                );
+                if (
+                  offendingVideoId &&
+                  isValidYouTubeVideoId(offendingVideoId) &&
+                  error2RecoveryAttemptedForRef.current !== offendingVideoId
+                ) {
+                  error2RecoveryAttemptedForRef.current = offendingVideoId;
+                  const latestPlayback = playbackRef.current;
+                  const serverNow = localTimeToServer(
+                    Date.now(),
+                    clockOffsetRef.current,
+                  );
+                  const safeStartSeconds = latestPlayback
+                    ? computeCueStartSeconds(latestPlayback, serverNow)
+                    : 0;
+                  try {
+                    loadedVideoIdRef.current = offendingVideoId;
+                    cuePendingRef.current = true;
+                    setRuntimeError(null);
+                    clearApplyTimer();
+                    event.target.cueVideoById({
+                      videoId: offendingVideoId,
+                      startSeconds: safeStartSeconds,
+                    });
+                    applyTimerRef.current = window.setTimeout(() => {
+                      applyTimerRef.current = null;
+                      if (cuePendingRef.current) {
+                        cuePendingRef.current = false;
+                        applyPlaybackRef.current?.(playbackRef.current);
+                      }
+                    }, CUE_FALLBACK_DELAY_MS);
+                    return;
+                  } catch (recoveryError) {
+                    console.warn(
+                      "[MAROVE YouTubePlayer] Error 2 recovery re-cue failed",
+                      recoveryError,
+                    );
+                  }
+                }
               }
               setRuntimeError(youtubeErrorMessage(event.data));
             },
@@ -715,10 +768,12 @@ export function YouTubePlayer({
         return;
       }
       const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
-      const expected = computeExpectedPosition(
-        currentPlayback,
-        serverNow,
-        state === YT_STATE.PLAYING,
+      const expected = sanitizeSeekSeconds(
+        computeExpectedPosition(
+          currentPlayback,
+          serverNow,
+          state === YT_STATE.PLAYING,
+        ),
       );
       const current = safeGetCurrentTime(player);
       // Do not correct drift while the player is buffering or restarting;
@@ -765,7 +820,9 @@ export function YouTubePlayer({
     lastAppliedPlaybackRef.current = null;
     const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
     if (currentPlayback.action === "play") {
-      const expected = computeExpectedPosition(currentPlayback, serverNow, true);
+      const expected = sanitizeSeekSeconds(
+        computeExpectedPosition(currentPlayback, serverNow, true),
+      );
       const current = safeGetCurrentTime(player);
       if (
         playerStateRef.current !== YT_STATE.PLAYING ||

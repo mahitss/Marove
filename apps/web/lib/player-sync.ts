@@ -27,16 +27,48 @@ export type SyncablePlayer = {
   unMute?(): void;
 };
 
+/** Clamps any playback timestamp in seconds to a finite, non-negative number. */
+export function sanitizeSeekSeconds(seconds: number): number {
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+}
+
+/** Clamps a YouTube cue/load startSeconds parameter to a finite, non-negative integer. */
+export function sanitizeStartSeconds(seconds: number): number {
+  return Math.max(0, Math.floor(sanitizeSeekSeconds(seconds)));
+}
+
 /**
- * Computes the startSeconds passed to cueVideoById so listeners immediately
- * render the Host's exact paused/playing frame rather than starting at 0.
+ * Builds clean, non-deprecated YouTube IFrame API playerVars.
+ * Omits `modestbranding` (removed by YouTube) and skips opaque/invalid origins.
+ */
+export function buildYouTubePlayerVars(
+  origin?: string,
+): Record<string, string | number> {
+  const vars: Record<string, string | number> = {
+    controls: 0,
+    disablekb: 1,
+    enablejsapi: 1,
+    fs: 0,
+    iv_load_policy: 3,
+    playsinline: 1,
+    rel: 0,
+  };
+  if (origin && origin !== "null" && /^https?:\/\//i.test(origin)) {
+    vars.origin = origin;
+  }
+  return vars;
+}
+
+/**
+ * Computes the sanitized integer startSeconds passed to cueVideoById so
+ * listeners render the Host's exact paused/playing frame without passing
+ * NaN, negative, or non-finite values to the YouTube IFrame API.
  */
 export function computeCueStartSeconds(
   playback: PlaybackState,
   serverNowMs: number,
 ): number {
-  return Math.max(
-    0,
+  return sanitizeStartSeconds(
     computeExpectedPosition(playback, serverNowMs, playback.action === "play"),
   );
 }
@@ -53,7 +85,9 @@ export function syncPlayerFromGesture(options: {
   respectMuted?: boolean;
 }): number {
   const { player, playback, serverNowMs, respectMuted = false } = options;
-  const expected = computeCueStartSeconds(playback, serverNowMs);
+  const expected = sanitizeSeekSeconds(
+    computeExpectedPosition(playback, serverNowMs, playback.action === "play"),
+  );
   if (!respectMuted) {
     try {
       player.unMute?.();
@@ -92,7 +126,7 @@ export function reconcilePausedFrame(options: {
   targetTime: number;
 }): boolean {
   const { player, targetTime } = options;
-  const clampedTarget = Math.max(0, targetTime);
+  const clampedTarget = sanitizeSeekSeconds(targetTime);
   let current = 0;
   try {
     const raw = player.getCurrentTime();
@@ -161,7 +195,7 @@ export function executeRemotePlayback(options: {
   }
 
   if (playback.action === "pause") {
-    const targetPos = Math.max(0, playback.position);
+    const targetPos = sanitizeSeekSeconds(playback.position);
     const wasBuffering =
       playerState === YT_PLAYER_STATE.BUFFERING ||
       playerState === YT_PLAYER_STATE.UNSTARTED;
@@ -188,7 +222,9 @@ export function executeRemotePlayback(options: {
   }
 
   if (playback.action === "play") {
-    const expected = computeExpectedPosition(playback, serverNowMs, true);
+    const expected = sanitizeSeekSeconds(
+      computeExpectedPosition(playback, serverNowMs, true),
+    );
     let soughtTo: number | null = null;
     if (
       playerState !== YT_PLAYER_STATE.PLAYING ||
@@ -213,7 +249,9 @@ export function executeRemotePlayback(options: {
   const wasPlaying =
     playerState === YT_PLAYER_STATE.PLAYING ||
     playerState === YT_PLAYER_STATE.BUFFERING;
-  const expected = computeExpectedPosition(playback, serverNowMs, wasPlaying);
+  const expected = sanitizeSeekSeconds(
+    computeExpectedPosition(playback, serverNowMs, wasPlaying),
+  );
   try {
     player.seekTo(expected, true);
   } catch {
