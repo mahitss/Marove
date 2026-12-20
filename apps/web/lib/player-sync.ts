@@ -10,7 +10,7 @@ export const PAUSED_SETTLE_TOLERANCE_SECONDS = 0.15;
 /** One-shot delay (ms) to verify the listener settled on the paused frame. */
 export const PAUSED_SETTLE_DELAY_MS = 350;
 /** Suppression window (ms) after programmatic player commands to avoid echo/state jitter. */
-export const PROGRAMMATIC_STATE_SUPPRESSION_MS = 1000;
+export const PROGRAMMATIC_STATE_SUPPRESSION_MS = 350;
 /** Delay (ms) before showing the "Tap to resume sync" overlay if autoplay is blocked. */
 export const ACTIVATION_CHECK_DELAY_MS = 1000;
 /** One-shot verification delay (ms) to retry playVideo() if a Listener stayed paused/cued. */

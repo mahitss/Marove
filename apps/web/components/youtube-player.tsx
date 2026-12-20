@@ -517,7 +517,7 @@ export function YouTubePlayer({
           ),
         );
         console.log(
-          `[sync-apply] isPlaying=${nextPlayback.action === "play"} targetTime=${targetTime.toFixed(2)} playerState=${currentState}`,
+          `[sync-ws] applied ${nextPlayback.action} isPlaying=${nextPlayback.action === "play"} targetTime=${targetTime.toFixed(2)} playerState=${currentState} deltaMs=${Math.round(serverNow - nextPlayback.startAtServerTs)}`,
         );
         suppressStateChanges();
         executeRemotePlayback({

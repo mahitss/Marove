@@ -243,6 +243,10 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
           setSnapshot((previous) => ({ ...previous, calibration }));
         },
         onRoomState: (message: RoomStateMessage) => {
+          const localTs = Date.now();
+          console.log(
+            `[sync-ws] recv room:state action=${message.playback.action} rev=${message.revision} pos=${message.playback.position.toFixed(2)} deltaMs=${localTs - message.serverTs}`,
+          );
           setSnapshot((previous) => ({
             ...previous,
             roomState: message,
@@ -250,6 +254,10 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
           }));
         },
         onPlaybackSync: (message: PlaybackSyncMessage) => {
+          const localTs = Date.now();
+          console.log(
+            `[sync-ws] recv ${message.action} rev=${message.revision} pos=${message.position.toFixed(2)} deltaMs=${localTs - message.serverTs}`,
+          );
           setSnapshot((previous) => {
             const playback: PlaybackState = {
               action: message.action,
@@ -460,6 +468,9 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
         return false;
       }
       const client = clientRef.current;
+      console.log(
+        `[sync-ws] sent ${action} pos=${position.toFixed(2)} localTs=${Date.now()}${videoId ? ` videoId=${videoId}` : ""}`,
+      );
       if (!client || !client.sendControl(action, position, videoId)) {
         setLocalError("offline", "Not connected to the sync server.");
         return false;
