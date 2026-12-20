@@ -754,7 +754,9 @@ export function YouTubePlayer({
                 }
               }
               if (
-                (newState === YT_STATE.PAUSED || newState === YT_STATE.CUED) &&
+                (newState === YT_STATE.UNSTARTED ||
+                  newState === YT_STATE.PAUSED ||
+                  newState === YT_STATE.CUED) &&
                 !isHostRef.current &&
                 playbackRef.current?.action === "play" &&
                 Date.now() >= ignoreStateChangeUntilRef.current
@@ -1113,14 +1115,14 @@ export function YouTubePlayer({
         {needsActivation && normalizedVideoId && viewState === "ready" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-neutral-950/80 px-6 text-center backdrop-blur-xs">
             <p className="max-w-sm text-sm font-medium leading-6 text-white">
-              Tap below to unmute and sync playback with the host.
+              Tap below to join audio and sync playback with the host.
             </p>
             <button
               type="button"
               onClick={resumePlayback}
               className="inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-white px-6 text-sm font-semibold text-neutral-950 shadow-sm transition-colors hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
-              Tap to unmute &amp; sync
+              Tap to join audio &amp; sync
             </button>
           </div>
         )}

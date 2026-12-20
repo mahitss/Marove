@@ -599,14 +599,14 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 			}
 		}
 		// Restore the host socket cleanly if the original host reconnects
-		// during the grace period; otherwise keep hostID reserved until the
-		// grace timer expires.
+		// during the grace period; otherwise keep hostID reserved for an
+		// authenticated host until the grace timer expires.
 		if !activeRoom.hostDisconnectedSince.IsZero() {
 			if c.authenticated && activeRoom.hostUserID != "" && c.userID == activeRoom.hostUserID {
 				h.cancelHostGraceLocked(activeRoom)
 				activeRoom.hostID = c.id
 				activeRoom.hostUserID = c.userID
-			} else if activeRoom.hostUserID == "" && len(activeRoom.members) == 0 {
+			} else if activeRoom.hostUserID == "" && (c.authenticated || len(activeRoom.members) == 0) {
 				// Unauthenticated room with no user identity to reserve for.
 				h.cancelHostGraceLocked(activeRoom)
 				activeRoom.hostID = c.id
@@ -620,6 +620,9 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 		}
 	}
 	activeRoom.members = append(activeRoom.members, c)
+	// Guarantee a non-empty room never stays leaderless if hostID is empty
+	// or no longer connected (unless an authenticated host is in grace).
+	h.ensureActiveHostLocked(activeRoom)
 	activeRoom.revision++
 	c.roomID = roomID
 	h.broadcastRoomStateLocked(activeRoom, h.nowMs())
@@ -1026,14 +1029,63 @@ func (h *Hub) detachFromRoomLocked(c *client, notifyClient bool) {
 	room.revision++
 	room.queueRevision++
 	if room.hostID == c.id {
-		// Reserve the host slot during the grace period so brief mobile
-		// disconnects/reconnects do not flap the host role.
-		h.startHostGraceLocked(room)
+		if notifyClient || room.hostUserID == "" {
+			// Explicit room:leave or unauthenticated host departure: promote
+			// immediately so remaining members are never left leaderless.
+			h.cancelHostGraceLocked(room)
+			room.hostID = ""
+			room.hostUserID = ""
+			h.ensureActiveHostLocked(room)
+		} else {
+			// Reserve the host slot during the grace period so brief mobile
+			// disconnects/reconnects do not flap the host role.
+			h.startHostGraceLocked(room)
+		}
+	} else {
+		h.ensureActiveHostLocked(room)
 	}
 	h.broadcastRoomStateLocked(room, h.nowMs())
 	if len(room.queue) > 0 {
 		h.broadcastQueueStateLocked(room, h.nowMs())
 	}
+}
+
+// ensureActiveHostLocked guarantees that a non-empty room always has a live
+// hostID pointing to a connected member, unless an authenticated host is
+// currently reserved within the disconnect grace window.
+func (h *Hub) ensureActiveHostLocked(r *room) bool {
+	if len(r.members) == 0 {
+		return false
+	}
+	if r.hostID != "" {
+		for _, member := range r.members {
+			if member.id == r.hostID {
+				return false
+			}
+		}
+		// Keep the reservation while an authenticated host is in the grace window.
+		if !r.hostDisconnectedSince.IsZero() && r.hostUserID != "" {
+			return false
+		}
+	}
+	h.cancelHostGraceLocked(r)
+	var nextHost *client
+	for _, member := range r.members {
+		if member.authenticated {
+			nextHost = member
+			break
+		}
+	}
+	if nextHost == nil {
+		nextHost = r.members[0]
+	}
+	r.hostID = nextHost.id
+	if nextHost.authenticated {
+		r.hostUserID = nextHost.userID
+	} else {
+		r.hostUserID = ""
+	}
+	return true
 }
 
 func (h *Hub) startHostGraceLocked(r *room) {
@@ -1089,16 +1141,16 @@ func (h *Hub) expireHostGrace(roomID string) {
 		}
 	}
 	if nextHost == nil {
-		// No eligible authenticated member is connected; clear the reserved
-		// host slot so the next authenticated user claims host cleanly.
-		r.hostID = ""
-		r.hostUserID = ""
-		r.revision++
-		h.broadcastRoomStateLocked(r, h.nowMs())
-		return
+		// Fall back to the earliest connected member so a non-empty room is
+		// never left leaderless. (Guests still cannot mutate playback.)
+		nextHost = r.members[0]
 	}
 	r.hostID = nextHost.id
-	r.hostUserID = nextHost.userID
+	if nextHost.authenticated {
+		r.hostUserID = nextHost.userID
+	} else {
+		r.hostUserID = ""
+	}
 	r.revision++
 	h.broadcastRoomStateLocked(r, h.nowMs())
 }
