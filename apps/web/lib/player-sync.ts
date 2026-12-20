@@ -20,7 +20,63 @@ export type SyncablePlayer = {
   pauseVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   getCurrentTime(): number;
+  unMute?(): void;
 };
+
+/**
+ * Computes the startSeconds passed to cueVideoById so listeners immediately
+ * render the Host's exact paused/playing frame rather than starting at 0.
+ */
+export function computeCueStartSeconds(
+  playback: PlaybackState,
+  serverNowMs: number,
+): number {
+  return Math.max(
+    0,
+    computeExpectedPosition(playback, serverNowMs, playback.action === "play"),
+  );
+}
+
+/**
+ * Executes a user-gesture sync/unmute/play recovery (e.g. "Tap to sync audio"
+ * overlay when autoplay was blocked on a listener device). Always unmutes,
+ * seeks to the exact expected timestamp, and invokes playVideo().
+ */
+export function syncPlayerFromGesture(options: {
+  player: SyncablePlayer;
+  playback: PlaybackState;
+  serverNowMs: number;
+  respectMuted?: boolean;
+}): number {
+  const { player, playback, serverNowMs, respectMuted = false } = options;
+  const expected = computeCueStartSeconds(playback, serverNowMs);
+  if (!respectMuted) {
+    try {
+      player.unMute?.();
+    } catch {
+      // Ignore transient player errors.
+    }
+  }
+  try {
+    player.seekTo(expected, true);
+  } catch {
+    // Ignore transient player errors; drift loop retries.
+  }
+  if (playback.action === "play") {
+    try {
+      player.playVideo();
+    } catch {
+      // Caller's activation check re-surfaces the overlay if still blocked.
+    }
+  } else if (playback.action === "pause") {
+    try {
+      player.pauseVideo();
+    } catch {
+      // Ignore transient player errors.
+    }
+  }
+  return expected;
+}
 
 /**
  * Computes the scheduling delay (ms) for an authoritative playback command.

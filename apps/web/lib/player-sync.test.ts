@@ -4,8 +4,10 @@ import test from "node:test";
 import {
   MAX_SCHEDULE_DELAY_MS,
   YT_PLAYER_STATE,
+  computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
+  syncPlayerFromGesture,
   type SyncablePlayer,
 } from "./player-sync.ts";
 
@@ -25,6 +27,9 @@ function makeMockPlayer(initialTime = 0) {
     },
     getCurrentTime() {
       return currentTime;
+    },
+    unMute() {
+      calls.push("unMute");
     },
   };
   return { player, calls };
@@ -142,4 +147,33 @@ test("host seek preserves paused/playing state and aligns exact timestamp", () =
     serverNowMs: 11_000,
   });
   assert.deepEqual(playing.calls, ["seek:96.5", "play"]);
+});
+
+test("computeCueStartSeconds uses exact paused position and advancing play position", () => {
+  assert.equal(
+    computeCueStartSeconds(
+      { action: "pause", position: 33.5, startAtServerTs: 10_000 },
+      50_000,
+    ),
+    33.5,
+  );
+  assert.equal(
+    computeCueStartSeconds(
+      { action: "play", position: 20, startAtServerTs: 10_000 },
+      25_000,
+    ),
+    35,
+  );
+});
+
+test("syncPlayerFromGesture unmutes, seeks to expected timestamp, and plays", () => {
+  const { player, calls } = makeMockPlayer(0);
+  const expected = syncPlayerFromGesture({
+    player,
+    playback: { action: "play", position: 10, startAtServerTs: 10_000 },
+    serverNowMs: 18_500,
+  });
+
+  assert.equal(expected, 18.5);
+  assert.deepEqual(calls, ["unMute", "seek:18.5", "play"]);
 });

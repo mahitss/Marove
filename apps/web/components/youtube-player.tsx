@@ -18,8 +18,10 @@ import { localTimeToServer } from "@/lib/ntp";
 import {
   SEEK_DEADBAND_SECONDS,
   YT_PLAYER_STATE as YT_STATE,
+  computeCueStartSeconds,
   computeScheduleDelayMs,
   executeRemotePlayback,
+  syncPlayerFromGesture,
 } from "@/lib/player-sync";
 import { clampVolume, getStoredAudio, setStoredAudio } from "@/lib/audio";
 import { isValidYouTubeVideoId } from "@/lib/youtube";
@@ -367,10 +369,12 @@ export function YouTubePlayer({
         loadedVideoIdRef.current = targetVideoId;
         cuePendingRef.current = true;
         setRuntimeError(null);
+        const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+        const startSeconds = computeCueStartSeconds(nextPlayback, serverNow);
         try {
           player.cueVideoById({
             videoId: targetVideoId,
-            startSeconds: Math.max(0, nextPlayback.position),
+            startSeconds,
           });
         } catch {
           setRuntimeError("The YouTube player could not load this video.");
@@ -787,18 +791,40 @@ export function YouTubePlayer({
 
   const resumePlayback = useCallback(() => {
     const player = playerRef.current;
+    const currentPlayback = playbackRef.current;
     if (!player) {
       return;
     }
     setNeedsActivation(false);
-    applyPlayback(playbackRef.current);
+    lastAppliedPlaybackRef.current = null;
+
+    if (currentPlayback) {
+      const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+      syncPlayerFromGesture({
+        player,
+        playback: currentPlayback,
+        serverNowMs: serverNow,
+      });
+      if (currentPlayback.action === "play") {
+        scheduleActivationCheck();
+      }
+      return;
+    }
+
+    try {
+      if (!isMutedRef.current) {
+        player.unMute();
+      }
+    } catch {
+      // Ignore transient player errors.
+    }
     try {
       player.playVideo();
     } catch {
       // scheduleActivationCheck below re-surfaces the overlay if needed.
     }
     scheduleActivationCheck();
-  }, [applyPlayback, scheduleActivationCheck]);
+  }, [scheduleActivationCheck]);
 
   useImperativeHandle(
     ref,
@@ -871,16 +897,16 @@ export function YouTubePlayer({
         )}
 
         {needsActivation && normalizedVideoId && viewState === "ready" && (
-          <div className="absolute inset-x-0 bottom-0 flex flex-col gap-3 bg-neutral-950/90 px-4 py-3 backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs leading-5 text-white/85 sm:text-sm">
-              Your browser blocked autoplay for this tab.
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-neutral-950/80 px-6 text-center backdrop-blur-xs">
+            <p className="max-w-sm text-sm font-medium leading-6 text-white">
+              Tap below to sync audio and video with the host.
             </p>
             <button
               type="button"
               onClick={resumePlayback}
-              className="inline-flex h-9 shrink-0 items-center justify-center rounded-full bg-white px-4 text-xs font-semibold text-neutral-950 transition-colors hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              className="inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-white px-6 text-sm font-semibold text-neutral-950 shadow-sm transition-colors hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
-              Enable playback
+              Tap to sync audio
             </button>
           </div>
         )}
