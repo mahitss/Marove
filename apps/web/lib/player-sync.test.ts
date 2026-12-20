@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ACTIVATION_CHECK_DELAY_MS,
   MAX_SCHEDULE_DELAY_MS,
   YT_PLAYER_STATE,
   buildYouTubePlayerVars,
@@ -11,6 +12,7 @@ import {
   reconcilePausedFrame,
   sanitizeSeekSeconds,
   sanitizeStartSeconds,
+  shouldRunDriftCorrection,
   syncPlayerFromGesture,
   type SyncablePlayer,
 } from "./player-sync.ts";
@@ -34,6 +36,9 @@ function makeMockPlayer(initialTime = 0) {
     },
     unMute() {
       calls.push("unMute");
+    },
+    setVolume(volume: number) {
+      calls.push(`volume:${volume}`);
     },
   };
   return { player, calls };
@@ -206,7 +211,7 @@ test("sanitizeSeekSeconds and sanitizeStartSeconds reject non-finite and negativ
   assert.equal(sanitizeStartSeconds(42.75), 42);
 });
 
-test("syncPlayerFromGesture unmutes, seeks to expected timestamp, and plays", () => {
+test("syncPlayerFromGesture unmutes, sets volume 100, seeks to expected timestamp, and plays", () => {
   const { player, calls } = makeMockPlayer(0);
   const expected = syncPlayerFromGesture({
     player,
@@ -215,7 +220,43 @@ test("syncPlayerFromGesture unmutes, seeks to expected timestamp, and plays", ()
   });
 
   assert.equal(expected, 18.5);
-  assert.deepEqual(calls, ["unMute", "seek:18.5", "play"]);
+  assert.deepEqual(calls, ["unMute", "volume:100", "seek:18.5", "play"]);
+});
+
+test("shouldRunDriftCorrection skips host and only runs for playing listeners", () => {
+  assert.equal(ACTIVATION_CHECK_DELAY_MS, 1000);
+  assert.equal(
+    shouldRunDriftCorrection({
+      isHost: true,
+      action: "play",
+      playerState: YT_PLAYER_STATE.PLAYING,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRunDriftCorrection({
+      isHost: false,
+      action: "play",
+      playerState: YT_PLAYER_STATE.PLAYING,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRunDriftCorrection({
+      isHost: false,
+      action: "pause",
+      playerState: YT_PLAYER_STATE.PAUSED,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRunDriftCorrection({
+      isHost: false,
+      action: "play",
+      playerState: YT_PLAYER_STATE.BUFFERING,
+    }),
+    false,
+  );
 });
 
 test("paused event forces seekTo even when within the normal 250ms playing drift guard", () => {

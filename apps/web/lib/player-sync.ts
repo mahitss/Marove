@@ -9,6 +9,10 @@ export const SEEK_DEADBAND_SECONDS = 0.05;
 export const PAUSED_SETTLE_TOLERANCE_SECONDS = 0.15;
 /** One-shot delay (ms) to verify the listener settled on the paused frame. */
 export const PAUSED_SETTLE_DELAY_MS = 350;
+/** Suppression window (ms) after programmatic player commands to avoid echo/state jitter. */
+export const PROGRAMMATIC_STATE_SUPPRESSION_MS = 1000;
+/** Delay (ms) before showing the "Tap to unmute & sync" overlay if autoplay is blocked. */
+export const ACTIVATION_CHECK_DELAY_MS = 1000;
 
 export const YT_PLAYER_STATE = {
   UNSTARTED: -1,
@@ -25,7 +29,26 @@ export type SyncablePlayer = {
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   getCurrentTime(): number;
   unMute?(): void;
+  setVolume?(volume: number): void;
 };
+
+/**
+ * Only Listeners run periodic drift correction, and only while actively playing.
+ * Hosts are the authoritative clock source and must never be repeatedly sought
+ * by the drift loop (which stalls/pauses the YouTube iframe under clock skew).
+ */
+export function shouldRunDriftCorrection(options: {
+  isHost: boolean;
+  action: PlaybackState["action"];
+  playerState: number;
+}): boolean {
+  if (options.isHost) {
+    return false;
+  }
+  return (
+    options.action === "play" && options.playerState === YT_PLAYER_STATE.PLAYING
+  );
+}
 
 /** Clamps any playback timestamp in seconds to a finite, non-negative number. */
 export function sanitizeSeekSeconds(seconds: number): number {
@@ -91,6 +114,11 @@ export function syncPlayerFromGesture(options: {
   if (!respectMuted) {
     try {
       player.unMute?.();
+    } catch {
+      // Ignore transient player errors.
+    }
+    try {
+      player.setVolume?.(100);
     } catch {
       // Ignore transient player errors.
     }

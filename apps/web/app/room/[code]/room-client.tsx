@@ -639,6 +639,7 @@ export function RoomClient({ code }: { code: string }) {
                 videoId={videoId}
                 playback={playback}
                 clockOffsetMs={snapshot.calibration?.offsetMs ?? 0}
+                isHost={isHost}
                 volume={volume}
                 muted={muted}
                 onEnded={handleVideoEnded}

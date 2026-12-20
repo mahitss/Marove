@@ -16,7 +16,9 @@ import {
 } from "@/lib/playback";
 import { localTimeToServer } from "@/lib/ntp";
 import {
+  ACTIVATION_CHECK_DELAY_MS,
   PAUSED_SETTLE_DELAY_MS,
+  PROGRAMMATIC_STATE_SUPPRESSION_MS,
   SEEK_DEADBAND_SECONDS,
   YT_PLAYER_STATE as YT_STATE,
   buildYouTubePlayerVars,
@@ -26,6 +28,7 @@ import {
   reconcilePausedFrame,
   sanitizeSeekSeconds,
   sanitizeStartSeconds,
+  shouldRunDriftCorrection,
   syncPlayerFromGesture,
 } from "@/lib/player-sync";
 import { clampVolume, getStoredAudio, setStoredAudio } from "@/lib/audio";
@@ -33,7 +36,6 @@ import { isValidYouTubeVideoId } from "@/lib/youtube";
 
 const YOUTUBE_API_URL = "https://www.youtube.com/iframe_api";
 const YOUTUBE_API_TIMEOUT_MS = 12000;
-const ACTIVATION_CHECK_DELAY_MS = 1200;
 const CUE_FALLBACK_DELAY_MS = 600;
 
 type YouTubePlayerLike = {
@@ -226,6 +228,8 @@ type YouTubePlayerProps = {
   playback: PlaybackState | null;
   /** serverTime - localTime in milliseconds from NTP calibration. */
   clockOffsetMs: number;
+  /** True when the current client is the authoritative room host. */
+  isHost?: boolean;
   /** Local volume level 0-100 (default 100). Not broadcast over WebSocket. */
   volume?: number;
   /** Whether the local player is muted (default false). Not broadcast over WebSocket. */
@@ -250,6 +254,7 @@ export function YouTubePlayer({
   videoId,
   playback,
   clockOffsetMs,
+  isHost = false,
   volume,
   muted,
   onEnded,
@@ -264,6 +269,8 @@ export function YouTubePlayer({
   const videoIdRef = useRef<string | null>(null);
   const playbackRef = useRef<PlaybackState | null>(null);
   const clockOffsetRef = useRef(clockOffsetMs);
+  const isHostRef = useRef(isHost);
+  const ignoreStateChangeUntilRef = useRef(0);
   const applyPlaybackRef = useRef<((playback: PlaybackState | null) => void) | null>(null);
   const applyTimerRef = useRef<number | null>(null);
   const pausedSettleTimerRef = useRef<number | null>(null);
@@ -273,7 +280,7 @@ export function YouTubePlayer({
   const cuePendingRef = useRef(false);
   const lastAppliedPlaybackRef = useRef<PlaybackState | null>(null);
   const lastSeekAtRef = useRef(0);
-  const seekCooldownMs = 1000;
+  const seekCooldownMs = DRIFT_CHECK_INTERVAL_MS;
 
   // Local audio state (per-user, never broadcast over WebSocket).
   // Falls back to persisted localStorage values when props are not provided.
@@ -328,12 +335,25 @@ export function YouTubePlayer({
     }
   }, []);
 
+  useEffect(() => {
+    isHostRef.current = isHost;
+  }, [isHost]);
+
+  const suppressStateChanges = useCallback(() => {
+    ignoreStateChangeUntilRef.current =
+      Date.now() + PROGRAMMATIC_STATE_SUPPRESSION_MS;
+  }, []);
+
   const scheduleActivationCheck = useCallback(() => {
     clearActivationTimer();
     activationTimerRef.current = window.setTimeout(() => {
       activationTimerRef.current = null;
       const state = playerStateRef.current;
-      if (state !== YT_STATE.PLAYING && state !== YT_STATE.BUFFERING) {
+      const latestPlayback = playbackRef.current;
+      if (latestPlayback?.action !== "play") {
+        return;
+      }
+      if (state !== YT_STATE.PLAYING) {
         setNeedsActivation(true);
       }
     }, ACTIVATION_CHECK_DELAY_MS);
@@ -387,6 +407,7 @@ export function YouTubePlayer({
           computeCueStartSeconds(nextPlayback, serverNow),
         );
         try {
+          suppressStateChanges();
           player.cueVideoById({
             videoId: targetVideoId,
             startSeconds,
@@ -424,6 +445,7 @@ export function YouTubePlayer({
           setNeedsActivation(false);
         }
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+        suppressStateChanges();
         executeRemotePlayback({
           player: activePlayer,
           playback: nextPlayback,
@@ -449,6 +471,7 @@ export function YouTubePlayer({
             ) {
               return;
             }
+            suppressStateChanges();
             reconcilePausedFrame({
               player: settledPlayer,
               targetTime,
@@ -466,7 +489,12 @@ export function YouTubePlayer({
         applyNow();
       }
     },
-    [clearActivationTimer, clearApplyTimer, scheduleActivationCheck],
+    [
+      clearActivationTimer,
+      clearApplyTimer,
+      scheduleActivationCheck,
+      suppressStateChanges,
+    ],
   );
 
   useEffect(() => {
@@ -641,6 +669,14 @@ export function YouTubePlayer({
                   applyPlayback(playbackRef.current);
                 }
               }
+              if (
+                (newState === YT_STATE.PAUSED || newState === YT_STATE.CUED) &&
+                !isHostRef.current &&
+                playbackRef.current?.action === "play" &&
+                Date.now() >= ignoreStateChangeUntilRef.current
+              ) {
+                scheduleActivationCheck();
+              }
               if (newState === YT_STATE.ENDED && !endedFiredRef.current) {
                 endedFiredRef.current = true;
                 onEndedRef.current?.();
@@ -758,13 +794,16 @@ export function YouTubePlayer({
         return;
       }
       const state = playerStateRef.current;
-      if (state !== YT_STATE.PLAYING && state !== YT_STATE.PAUSED) {
-        return;
-      }
-      // Only correct drift while actively playing. When paused (e.g. someone
-      // clicked Play inside the YouTube iframe instead of the playback
-      // controls), do not repeatedly snap currentTime back to 0 on every tick.
-      if (currentPlayback.action !== "play") {
+      // Hosts are the authoritative clock source and must never be repeatedly
+      // sought by the drift loop (which stalls playback under clock skew).
+      // Listeners only correct drift while actively playing.
+      if (
+        !shouldRunDriftCorrection({
+          isHost: isHostRef.current,
+          action: currentPlayback.action,
+          playerState: state,
+        })
+      ) {
         return;
       }
       const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
@@ -791,6 +830,7 @@ export function YouTubePlayer({
         }
         lastSeekAtRef.current = now;
         try {
+          suppressStateChanges();
           player.seekTo(expected, true);
           if (state === YT_STATE.PLAYING) {
             player.playVideo();
@@ -801,7 +841,7 @@ export function YouTubePlayer({
       }
     }, DRIFT_CHECK_INTERVAL_MS);
     return () => window.clearInterval(interval);
-  }, []);
+  }, [suppressStateChanges]);
 
   const resyncNow = useCallback(() => {
     const player = playerRef.current;
@@ -824,6 +864,7 @@ export function YouTubePlayer({
         computeExpectedPosition(currentPlayback, serverNow, true),
       );
       const current = safeGetCurrentTime(player);
+      suppressStateChanges();
       if (
         playerStateRef.current !== YT_STATE.PLAYING ||
         Math.abs(current - expected) > SEEK_DEADBAND_SECONDS
@@ -844,7 +885,7 @@ export function YouTubePlayer({
     }
 
     applyPlayback(currentPlayback);
-  }, [applyPlayback, scheduleActivationCheck]);
+  }, [applyPlayback, scheduleActivationCheck, suppressStateChanges]);
 
   // Re-sync immediately when returning from mobile background / screen lock.
   useEffect(() => {
@@ -886,6 +927,7 @@ export function YouTubePlayer({
 
     if (currentPlayback) {
       const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+      suppressStateChanges();
       syncPlayerFromGesture({
         player,
         playback: currentPlayback,
@@ -910,7 +952,7 @@ export function YouTubePlayer({
       // scheduleActivationCheck below re-surfaces the overlay if needed.
     }
     scheduleActivationCheck();
-  }, [scheduleActivationCheck]);
+  }, [scheduleActivationCheck, suppressStateChanges]);
 
   useImperativeHandle(
     ref,
@@ -985,14 +1027,14 @@ export function YouTubePlayer({
         {needsActivation && normalizedVideoId && viewState === "ready" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-neutral-950/80 px-6 text-center backdrop-blur-xs">
             <p className="max-w-sm text-sm font-medium leading-6 text-white">
-              Tap below to sync audio and video with the host.
+              Tap below to unmute and sync playback with the host.
             </p>
             <button
               type="button"
               onClick={resumePlayback}
               className="inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-white px-6 text-sm font-semibold text-neutral-950 shadow-sm transition-colors hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
-              Tap to sync audio
+              Tap to unmute &amp; sync
             </button>
           </div>
         )}
