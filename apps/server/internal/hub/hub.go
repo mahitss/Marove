@@ -46,6 +46,12 @@ const (
 	// after the host's WebSocket disconnects before transferring host to another
 	// connected authenticated member. Prevents host flapping on mobile networks.
 	DefaultHostDisconnectGrace = 45 * time.Second
+	// DefaultPingInterval is how often the hub sends WebSocket pings to detect
+	// half-open / dead mobile or browser sockets promptly.
+	DefaultPingInterval = 12 * time.Second
+	// DefaultPongTimeout bounds how long the hub waits for a pong response
+	// before closing and evicting an unresponsive socket (~22s worst case).
+	DefaultPongTimeout = 10 * time.Second
 	// authExchangeTimeout is how long a client has to complete auth:exchange
 	// before the connection is treated as a guest.
 	authExchangeTimeout = 30 * time.Second
@@ -77,6 +83,12 @@ type Options struct {
 	// HostDisconnectGrace is how long the current host role stays reserved
 	// after the host disconnects. Zero uses DefaultHostDisconnectGrace.
 	HostDisconnectGrace time.Duration
+	// PingInterval is how often the hub sends WebSocket pings. Zero uses
+	// DefaultPingInterval.
+	PingInterval time.Duration
+	// PongTimeout bounds how long the hub waits for a pong before closing a
+	// dead socket. Zero uses DefaultPongTimeout.
+	PongTimeout time.Duration
 }
 
 // Option modifies Hub construction options.
@@ -167,6 +179,24 @@ func WithHostDisconnectGrace(d time.Duration) Option {
 	}
 }
 
+// WithPingInterval overrides how often WebSocket ping heartbeats are sent.
+func WithPingInterval(d time.Duration) Option {
+	return func(o *Options) {
+		if d > 0 {
+			o.PingInterval = d
+		}
+	}
+}
+
+// WithPongTimeout overrides the pong wait timeout before evicting dead sockets.
+func WithPongTimeout(d time.Duration) Option {
+	return func(o *Options) {
+		if d > 0 {
+			o.PongTimeout = d
+		}
+	}
+}
+
 // Hub owns all rooms and active connections. All mutable room and membership
 // state is guarded by mu. Client outbound channels are bounded and never closed
 // by the Hub; cancellation stops writes and triggers disconnect cleanup.
@@ -184,6 +214,8 @@ type Hub struct {
 	rateLimiter         *security.RateLimiter
 	roomEvictGrace      time.Duration
 	hostDisconnectGrace time.Duration
+	pingInterval        time.Duration
+	pongTimeout         time.Duration
 }
 
 type room struct {
@@ -253,6 +285,12 @@ func New(options ...Option) *Hub {
 	if opts.HostDisconnectGrace <= 0 {
 		opts.HostDisconnectGrace = DefaultHostDisconnectGrace
 	}
+	if opts.PingInterval <= 0 {
+		opts.PingInterval = DefaultPingInterval
+	}
+	if opts.PongTimeout <= 0 {
+		opts.PongTimeout = DefaultPongTimeout
+	}
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
@@ -271,6 +309,8 @@ func New(options ...Option) *Hub {
 		rateLimiter:         opts.RateLimiter,
 		roomEvictGrace:      opts.RoomEvictGrace,
 		hostDisconnectGrace: opts.HostDisconnectGrace,
+		pingInterval:        opts.PingInterval,
+		pongTimeout:         opts.PongTimeout,
 	}
 }
 
@@ -322,12 +362,39 @@ func (h *Hub) Serve(conn *websocket.Conn) {
 		h.writeLoop(c)
 	}()
 
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		h.pingLoop(c)
+	}()
+
 	h.readLoop(c)
 
 	c.cancel()
 	_ = conn.CloseNow()
 	<-writerDone
+	<-pingDone
 	h.removeClient(c)
+}
+
+func (h *Hub) pingLoop(c *client) {
+	ticker := time.NewTicker(h.pingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(c.ctx, h.pongTimeout)
+			err := c.conn.Ping(pingCtx)
+			cancel()
+			if err != nil {
+				c.cancel()
+				_ = c.conn.CloseNow()
+				return
+			}
+		}
+	}
 }
 
 func (h *Hub) register(conn *websocket.Conn) (*client, error) {
@@ -467,6 +534,13 @@ func (h *Hub) handleMessage(c *client, receivedAt int64, payload []byte) {
 // in error:unauthorized; the client remains a guest (downgrade, never silent
 // escalation).
 func (h *Hub) handleAuthExchange(c *client, ticket string) {
+	var stale []*client
+	defer func() {
+		for _, old := range stale {
+			old.cancel()
+			_ = old.conn.CloseNow()
+		}
+	}()
 	if h.ticketStore == nil {
 		h.sendToClient(c, ErrorMessage{
 			Type:    TypeErrorUnauthorized,
@@ -510,7 +584,11 @@ func (h *Hub) handleAuthExchange(c *client, ticket string) {
 	// belonging to this userID, or claim a vacant host slot.
 	if c.roomID != "" {
 		if activeRoom := h.rooms[c.roomID]; activeRoom != nil {
-			if activeRoom.hostID == c.id {
+			stale = h.deduplicateUserLocked(activeRoom, c)
+			if len(stale) > 0 {
+				activeRoom.revision++
+				h.broadcastRoomStateLocked(activeRoom, h.nowMs())
+			} else if activeRoom.hostID == c.id {
 				activeRoom.hostUserID = c.userID
 				h.cancelHostGraceLocked(activeRoom)
 			} else if !activeRoom.hostDisconnectedSince.IsZero() && activeRoom.hostUserID != "" && activeRoom.hostUserID == c.userID {
@@ -530,6 +608,34 @@ func (h *Hub) handleAuthExchange(c *client, ticket string) {
 	}
 }
 
+// deduplicateUserLocked evicts any older socket in the same room belonging to
+// the same authenticated userID, transferring hostID seamlessly if the older
+// socket was the host. Callers must cancel and close the returned clients
+// after releasing h.mu.
+func (h *Hub) deduplicateUserLocked(r *room, current *client) []*client {
+	if !current.authenticated || current.userID == "" {
+		return nil
+	}
+	var stale []*client
+	kept := r.members[:0]
+	for _, member := range r.members {
+		if member != current && member.authenticated && member.userID == current.userID {
+			if r.hostID == member.id {
+				h.cancelHostGraceLocked(r)
+				r.hostID = current.id
+				r.hostUserID = current.userID
+			}
+			member.roomID = ""
+			delete(h.clients, member.id)
+			stale = append(stale, member)
+			continue
+		}
+		kept = append(kept, member)
+	}
+	r.members = kept
+	return stale
+}
+
 // isAuthorizedForPlayback reports whether the client may control playback in
 // the given room: host or DJ delegate when dj_mode=delegated. M002.3 uses
 // host-only authority; DJ grants arrive with persistence.
@@ -547,6 +653,14 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 		h.sendErrorMessage(c, "invalid_room_id", "roomId must be 1-64 characters: letters, digits, underscore, or hyphen, starting with a letter or digit")
 		return
 	}
+
+	var stale []*client
+	defer func() {
+		for _, old := range stale {
+			old.cancel()
+			_ = old.conn.CloseNow()
+		}
+	}()
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -620,6 +734,9 @@ func (h *Hub) handleRoomJoin(c *client, roomID string) {
 		}
 	}
 	activeRoom.members = append(activeRoom.members, c)
+	// Evict any older half-open socket belonging to the same authenticated user
+	// so the Listeners panel never shows ghost duplicate entries.
+	stale = h.deduplicateUserLocked(activeRoom, c)
 	// Guarantee a non-empty room never stays leaderless if hostID is empty
 	// or no longer connected (unless an authenticated host is in grace).
 	h.ensureActiveHostLocked(activeRoom)

@@ -410,10 +410,20 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
     const onOnline = () => {
       handleResume();
     };
+    const onBeforeUnload = () => {
+      if (currentClient) {
+        currentClient.destroy();
+        if (clientRef.current === currentClient) {
+          clientRef.current = null;
+        }
+        currentClient = null;
+      }
+    };
 
     window.addEventListener("focus", handleResume);
     window.addEventListener("pageshow", onPageShow);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -427,6 +437,7 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
       window.removeEventListener("focus", handleResume);
       window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       if (currentClient) {
