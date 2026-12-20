@@ -279,6 +279,13 @@ export function YouTubePlayer({
   const error2RecoveryAttemptedForRef = useRef<string | null>(null);
   const cuePendingRef = useRef(false);
   const lastAppliedPlaybackRef = useRef<PlaybackState | null>(null);
+  const lastIsPlayingRef = useRef<boolean | null>(null);
+  const pendingDesiredRef = useRef<{
+    videoId: string | null;
+    isPlaying: boolean;
+    targetTime: number;
+    playback: PlaybackState;
+  } | null>(null);
   const lastSeekAtRef = useRef(0);
   const seekCooldownMs = DRIFT_CHECK_INTERVAL_MS;
 
@@ -365,15 +372,46 @@ export function YouTubePlayer({
       if (!nextPlayback) {
         return;
       }
+      const targetVideoId =
+        nextPlayback.videoId && isValidYouTubeVideoId(nextPlayback.videoId)
+          ? nextPlayback.videoId
+          : videoIdRef.current;
+      const desiredIsPlaying = nextPlayback.action === "play";
+      const desiredServerNow = localTimeToServer(
+        Date.now(),
+        clockOffsetRef.current,
+      );
+      const desiredTargetTime = sanitizeSeekSeconds(
+        computeExpectedPosition(
+          nextPlayback,
+          desiredServerNow,
+          desiredIsPlaying,
+        ),
+      );
+      pendingDesiredRef.current = {
+        videoId: targetVideoId,
+        isPlaying: desiredIsPlaying,
+        targetTime: desiredTargetTime,
+        playback: nextPlayback,
+      };
+
       const player = playerRef.current;
       if (!player || !playerReadyRef.current) {
         return;
       }
 
+      const prevIsPlaying = lastIsPlayingRef.current;
+      const isPlayPauseFlip =
+        nextPlayback.action !== "seek" &&
+        prevIsPlaying !== null &&
+        prevIsPlaying !== desiredIsPlaying;
+
       // Skip re-applying an identical playback snapshot so repeated
       // playback:sync broadcasts or React re-renders do not re-seek /
-      // re-play the video and cause a restart loop.
+      // re-play the video and cause a restart loop. Never skip when
+      // isPlaying flipped true <-> false.
       if (
+        !isPlayPauseFlip &&
         lastAppliedPlaybackRef.current &&
         nextPlayback.action === lastAppliedPlaybackRef.current.action &&
         nextPlayback.position === lastAppliedPlaybackRef.current.position &&
@@ -383,10 +421,10 @@ export function YouTubePlayer({
         return;
       }
 
-      const targetVideoId = videoIdRef.current;
       if (!targetVideoId || !isValidYouTubeVideoId(targetVideoId)) {
         if (loadedVideoIdRef.current !== null) {
           loadedVideoIdRef.current = null;
+          lastIsPlayingRef.current = null;
           try {
             player.stopVideo();
           } catch {
@@ -428,6 +466,9 @@ export function YouTubePlayer({
       }
 
       lastAppliedPlaybackRef.current = nextPlayback;
+      if (nextPlayback.action === "play" || nextPlayback.action === "pause") {
+        lastIsPlayingRef.current = desiredIsPlaying;
+      }
 
       const delay = computeScheduleDelayMs(
         nextPlayback,
@@ -437,7 +478,7 @@ export function YouTubePlayer({
 
       const applyNow = () => {
         const activePlayer = playerRef.current;
-        if (!activePlayer) {
+        if (!activePlayer || !playerReadyRef.current) {
           return;
         }
         if (nextPlayback.action === "pause") {
@@ -445,12 +486,24 @@ export function YouTubePlayer({
           setNeedsActivation(false);
         }
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+        const currentState = playerStateRef.current;
+        const targetTime = sanitizeSeekSeconds(
+          computeExpectedPosition(
+            nextPlayback,
+            serverNow,
+            nextPlayback.action === "play",
+          ),
+        );
+        console.log(
+          `[sync-apply] isPlaying=${nextPlayback.action === "play"} targetTime=${targetTime.toFixed(2)} playerState=${currentState}`,
+        );
         suppressStateChanges();
         executeRemotePlayback({
           player: activePlayer,
           playback: nextPlayback,
-          playerState: playerStateRef.current,
+          playerState: currentState,
           serverNowMs: serverNow,
+          forceSeek: isPlayPauseFlip,
         });
         if (nextPlayback.action === "play") {
           scheduleActivationCheck();
@@ -564,6 +617,25 @@ export function YouTubePlayer({
             ...(playbackVideoId ? { videoId: playbackVideoId } : {}),
           };
     playbackRef.current = nextPlayback;
+    if (nextPlayback) {
+      const targetVideoId =
+        nextPlayback.videoId && isValidYouTubeVideoId(nextPlayback.videoId)
+          ? nextPlayback.videoId
+          : videoIdRef.current;
+      const isPlaying = nextPlayback.action === "play";
+      const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+      pendingDesiredRef.current = {
+        videoId: targetVideoId,
+        isPlaying,
+        targetTime: sanitizeSeekSeconds(
+          computeExpectedPosition(nextPlayback, serverNow, isPlaying),
+        ),
+        playback: nextPlayback,
+      };
+    } else {
+      pendingDesiredRef.current = null;
+      lastIsPlayingRef.current = null;
+    }
     // Defer the player side effects to a timer callback (still within the
     // same frame) so React state updates stay out of the synchronous effect
     // body. A newer playback update cancels this pending apply.
@@ -600,6 +672,8 @@ export function YouTubePlayer({
         }
         const playerVars = buildYouTubePlayerVars(window.location.origin);
         playerVarsRef.current = playerVars;
+        // Clear any leftover iframe from a previous StrictMode mount.
+        wrapper.replaceChildren(mount);
         const player = new api.Player(mount.id, {
           width: "100%",
           height: "100%",
@@ -607,12 +681,20 @@ export function YouTubePlayer({
           events: {
             onReady: (event) => {
               if (cancelled) {
+                try {
+                  event.target.destroy();
+                } catch {
+                  // Best-effort teardown of late-ready StrictMode player.
+                }
                 return;
               }
               playerRef.current = event.target;
               playerReadyRef.current = true;
               setViewState("ready");
-              applyPlayback(playbackRef.current);
+              // Apply the latest desired state captured before onReady fired.
+              const desiredPlayback =
+                pendingDesiredRef.current?.playback ?? playbackRef.current;
+              applyPlaybackRef.current?.(desiredPlayback);
               // Apply initial local volume/mute once the player is ready.
               try {
                 player.setVolume(volumeLevelRef.current);
@@ -666,7 +748,9 @@ export function YouTubePlayer({
                 }
                 if (cuePendingRef.current) {
                   cuePendingRef.current = false;
-                  applyPlayback(playbackRef.current);
+                  applyPlaybackRef.current?.(
+                    pendingDesiredRef.current?.playback ?? playbackRef.current,
+                  );
                 }
               }
               if (
@@ -761,6 +845,8 @@ export function YouTubePlayer({
       playerReadyRef.current = false;
       playerStateRef.current = YT_STATE.UNSTARTED;
       loadedVideoIdRef.current = null;
+      lastIsPlayingRef.current = null;
+      lastAppliedPlaybackRef.current = null;
       cuePendingRef.current = false;
       const player = playerRef.current;
       playerRef.current = null;
@@ -771,11 +857,11 @@ export function YouTubePlayer({
           // Player teardown is best-effort.
         }
       }
-      if (mount.parentNode === wrapper) {
-        wrapper.removeChild(mount);
-      }
+      // YouTube replaces `mount` with an <iframe>, so clear the entire wrapper
+      // to guarantee no detached player keeps playing behind a new mount.
+      wrapper.replaceChildren();
     };
-  }, [applyPlayback, clearActivationTimer, clearApplyTimer]);
+  }, [clearActivationTimer, clearApplyTimer]);
 
   // Drift-correction loop: compare local player time against the expected
   // server position every ~3s and seek when drift exceeds 250ms.

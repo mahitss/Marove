@@ -293,6 +293,22 @@ test("reconcilePausedFrame re-seeks once if settled drift exceeds 0.15s", () => 
   assert.deepEqual(aligned.calls, []);
 });
 
+test("executeRemotePlayback with forceSeek always calls seekTo before playVideo", () => {
+  const { player, calls } = makeMockPlayer(20);
+  const result = executeRemotePlayback({
+    player,
+    playback: { action: "play", position: 20, startAtServerTs: 10_000 },
+    playerState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 10_020,
+    forceSeek: true,
+  });
+
+  assert.equal(result.calledPlay, true);
+  assert.equal(result.calledPause, false);
+  assert.equal(result.soughtTo, 20.02);
+  assert.deepEqual(calls, ["seek:20.02", "play"]);
+});
+
 test("executeRemotePlayback sanitizes NaN and negative positions before seekTo", () => {
   const nanCase = makeMockPlayer(10);
   const nanResult = executeRemotePlayback({

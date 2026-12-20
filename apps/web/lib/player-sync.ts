@@ -211,8 +211,16 @@ export function executeRemotePlayback(options: {
   playback: PlaybackState;
   playerState: number;
   serverNowMs: number;
+  /** When true (e.g. pause->play transition), always call seekTo before playVideo. */
+  forceSeek?: boolean;
 }): { soughtTo: number | null; calledPlay: boolean; calledPause: boolean } {
-  const { player, playback, playerState, serverNowMs } = options;
+  const {
+    player,
+    playback,
+    playerState,
+    serverNowMs,
+    forceSeek = false,
+  } = options;
 
   let current = 0;
   try {
@@ -255,6 +263,7 @@ export function executeRemotePlayback(options: {
     );
     let soughtTo: number | null = null;
     if (
+      forceSeek ||
       playerState !== YT_PLAYER_STATE.PLAYING ||
       Math.abs(current - expected) > SEEK_DEADBAND_SECONDS
     ) {
