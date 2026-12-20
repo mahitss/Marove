@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   ACTIVATION_CHECK_DELAY_MS,
+  LISTENER_WATCHDOG_INTERVAL_MS,
+  LISTENER_WATCHDOG_MAX_RETRIES,
   MAX_SCHEDULE_DELAY_MS,
   PLAY_RETRY_DELAY_MS,
   YT_PLAYER_STATE,
@@ -12,6 +14,7 @@ import {
   executeRemotePlayback,
   readLivePlayerState,
   reconcilePausedFrame,
+  runListenerPlaybackWatchdog,
   sanitizeSeekSeconds,
   sanitizeStartSeconds,
   shouldRetryListenerPlay,
@@ -368,6 +371,86 @@ test("readLivePlayerState and shouldRetryListenerPlay detect stuck listeners", (
   assert.equal(shouldRetryListenerPlay(YT_PLAYER_STATE.CUED), true);
   assert.equal(shouldRetryListenerPlay(YT_PLAYER_STATE.UNSTARTED), true);
   assert.equal(shouldRetryListenerPlay(YT_PLAYER_STATE.PLAYING), false);
+});
+
+test("runListenerPlaybackWatchdog recovers dropped Listener and surfaces overlay after 2 failures", () => {
+  assert.equal(LISTENER_WATCHDOG_INTERVAL_MS, 1800);
+  assert.equal(LISTENER_WATCHDOG_MAX_RETRIES, 2);
+
+  let state: number = YT_PLAYER_STATE.PAUSED;
+  const { player, calls } = makeMockPlayer(12);
+  player.getPlayerState = () => state;
+
+  const playback = {
+    action: "play" as const,
+    position: 20,
+    startAtServerTs: 10_000,
+  };
+
+  // Attempt 1: dropped to PAUSED while room is playing -> seekTo + playVideo.
+  const first = runListenerPlaybackWatchdog({
+    player,
+    isHost: false,
+    playback,
+    fallbackState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 15_000,
+    consecutiveFailures: 0,
+  });
+  assert.equal(first.action, "retry");
+  assert.equal(first.nextFailures, 1);
+  assert.equal(first.targetTime, 25);
+  assert.deepEqual(calls, ["seek:25", "play"]);
+
+  // Attempt 2: still PAUSED -> second auto-resume retry.
+  const second = runListenerPlaybackWatchdog({
+    player,
+    isHost: false,
+    playback,
+    fallbackState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 16_800,
+    consecutiveFailures: first.nextFailures,
+  });
+  assert.equal(second.action, "retry");
+  assert.equal(second.nextFailures, 2);
+  assert.equal(second.targetTime, 26.8);
+
+  // After 2 failed retries -> surface "Tap to resume sync" overlay instead of looping.
+  const blocked = runListenerPlaybackWatchdog({
+    player,
+    isHost: false,
+    playback,
+    fallbackState: YT_PLAYER_STATE.PLAYING,
+    serverNowMs: 18_600,
+    consecutiveFailures: second.nextFailures,
+  });
+  assert.equal(blocked.action, "needs_activation");
+  assert.equal(blocked.nextFailures, 2);
+
+  // Once playing again -> resets failure count to 0 and no-ops.
+  state = YT_PLAYER_STATE.PLAYING;
+  const healthy = runListenerPlaybackWatchdog({
+    player,
+    isHost: false,
+    playback,
+    fallbackState: YT_PLAYER_STATE.PAUSED,
+    serverNowMs: 20_000,
+    consecutiveFailures: blocked.nextFailures,
+  });
+  assert.equal(healthy.action, "noop");
+  assert.equal(healthy.nextFailures, 0);
+
+  // Never triggers on Host.
+  state = YT_PLAYER_STATE.PAUSED;
+  const hostCheck = runListenerPlaybackWatchdog({
+    player,
+    isHost: true,
+    playback,
+    fallbackState: YT_PLAYER_STATE.PAUSED,
+    serverNowMs: 20_000,
+    consecutiveFailures: 0,
+  });
+  assert.equal(hostCheck.action, "noop");
+  assert.equal(hostCheck.nextFailures, 0);
 });
 
 test("executeRemotePlayback sanitizes NaN and negative positions before seekTo", () => {

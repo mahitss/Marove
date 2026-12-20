@@ -15,6 +15,10 @@ export const PROGRAMMATIC_STATE_SUPPRESSION_MS = 350;
 export const ACTIVATION_CHECK_DELAY_MS = 1000;
 /** One-shot verification delay (ms) to retry playVideo() if a Listener stayed paused/cued. */
 export const PLAY_RETRY_DELAY_MS = 400;
+/** Interval (ms) for the Listener playback watchdog while the room is playing. */
+export const LISTENER_WATCHDOG_INTERVAL_MS = 1800;
+/** Consecutive failed auto-resumes before surfacing the "Tap to resume sync" overlay. */
+export const LISTENER_WATCHDOG_MAX_RETRIES = 2;
 
 export const YT_PLAYER_STATE = {
   UNSTARTED: -1,
@@ -61,6 +65,79 @@ export function shouldRetryListenerPlay(playerState: number): boolean {
     playerState === YT_PLAYER_STATE.CUED ||
     playerState === YT_PLAYER_STATE.UNSTARTED
   );
+}
+
+export type WatchdogDecision = {
+  action: "noop" | "retry" | "needs_activation";
+  nextFailures: number;
+  liveState: number;
+  targetTime: number | null;
+};
+
+/**
+ * Continuous Listener playback watchdog. Reads the live player state directly
+ * (never trusting a stale boolean dedup guard):
+ * - If the user is Host, room is not playing, or player is PLAYING/BUFFERING,
+ *   resets consecutiveFailures to 0 and no-ops.
+ * - If stuck in PAUSED/CUED/UNSTARTED, retries seekTo + playVideo() up to
+ *   LISTENER_WATCHDOG_MAX_RETRIES times, then signals `needs_activation`.
+ */
+export function runListenerPlaybackWatchdog(options: {
+  player: SyncablePlayer;
+  isHost: boolean;
+  playback: PlaybackState;
+  fallbackState: number;
+  serverNowMs: number;
+  consecutiveFailures: number;
+}): WatchdogDecision {
+  const {
+    player,
+    isHost,
+    playback,
+    fallbackState,
+    serverNowMs,
+    consecutiveFailures,
+  } = options;
+  const liveState = readLivePlayerState(player, fallbackState);
+  if (isHost || playback.action !== "play") {
+    return { action: "noop", nextFailures: 0, liveState, targetTime: null };
+  }
+  if (
+    liveState === YT_PLAYER_STATE.PLAYING ||
+    liveState === YT_PLAYER_STATE.BUFFERING
+  ) {
+    return { action: "noop", nextFailures: 0, liveState, targetTime: null };
+  }
+  if (!shouldRetryListenerPlay(liveState)) {
+    return { action: "noop", nextFailures: 0, liveState, targetTime: null };
+  }
+  if (consecutiveFailures >= LISTENER_WATCHDOG_MAX_RETRIES) {
+    return {
+      action: "needs_activation",
+      nextFailures: consecutiveFailures,
+      liveState,
+      targetTime: null,
+    };
+  }
+  const targetTime = sanitizeSeekSeconds(
+    computeExpectedPosition(playback, serverNowMs, true),
+  );
+  try {
+    player.seekTo(targetTime, true);
+  } catch {
+    // Ignore transient player errors; overlay triggers after max retries.
+  }
+  try {
+    player.playVideo();
+  } catch {
+    // Ignore autoplay errors; overlay triggers after max retries.
+  }
+  return {
+    action: "retry",
+    nextFailures: consecutiveFailures + 1,
+    liveState,
+    targetTime,
+  };
 }
 
 /**

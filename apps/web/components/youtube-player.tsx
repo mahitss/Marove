@@ -17,6 +17,7 @@ import {
 import { localTimeToServer } from "@/lib/ntp";
 import {
   ACTIVATION_CHECK_DELAY_MS,
+  LISTENER_WATCHDOG_INTERVAL_MS,
   PAUSED_SETTLE_DELAY_MS,
   PLAY_RETRY_DELAY_MS,
   PROGRAMMATIC_STATE_SUPPRESSION_MS,
@@ -28,6 +29,7 @@ import {
   executeRemotePlayback,
   readLivePlayerState,
   reconcilePausedFrame,
+  runListenerPlaybackWatchdog,
   sanitizeSeekSeconds,
   sanitizeStartSeconds,
   shouldRetryListenerPlay,
@@ -294,6 +296,7 @@ export function YouTubePlayer({
     playback: PlaybackState;
   } | null>(null);
   const lastSeekAtRef = useRef(0);
+  const watchdogFailuresRef = useRef(0);
   const seekCooldownMs = DRIFT_CHECK_INTERVAL_MS;
 
   // Local audio state (per-user, never broadcast over WebSocket).
@@ -456,6 +459,7 @@ export function YouTubePlayer({
       if (loadedVideoIdRef.current !== targetVideoId) {
         loadedVideoIdRef.current = targetVideoId;
         error2RecoveryAttemptedForRef.current = null;
+        watchdogFailuresRef.current = 0;
         cuePendingRef.current = true;
         setRuntimeError(null);
         const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
@@ -798,6 +802,7 @@ export function YouTubePlayer({
                 setNeedsActivation(false);
                 setRuntimeError(null);
                 error2RecoveryAttemptedForRef.current = null;
+                watchdogFailuresRef.current = 0;
                 // Allow onEnded to fire again for the next play session.
                 endedFiredRef.current = false;
                 if (
@@ -1024,6 +1029,48 @@ export function YouTubePlayer({
     return () => window.clearInterval(interval);
   }, [suppressStateChanges]);
 
+  // Continuous Listener playback watchdog: every ~1.8s while the room is
+  // playing, check live player.getPlayerState() and auto-recover if the
+  // Listener dropped to PAUSED / CUED / UNSTARTED. Surfaces the
+  // "Tap to resume sync" overlay after 2 consecutive failed auto-resumes.
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      const player = playerRef.current;
+      const currentPlayback = playbackRef.current;
+      const targetVideoId = videoIdRef.current;
+      if (
+        !player ||
+        !playerReadyRef.current ||
+        !currentPlayback ||
+        !targetVideoId ||
+        loadedVideoIdRef.current !== targetVideoId ||
+        cuePendingRef.current
+      ) {
+        return;
+      }
+      const serverNow = localTimeToServer(Date.now(), clockOffsetRef.current);
+      const decision = runListenerPlaybackWatchdog({
+        player,
+        isHost: isHostRef.current,
+        playback: currentPlayback,
+        fallbackState: playerStateRef.current,
+        serverNowMs: serverNow,
+        consecutiveFailures: watchdogFailuresRef.current,
+      });
+      playerStateRef.current = decision.liveState;
+      watchdogFailuresRef.current = decision.nextFailures;
+      if (decision.action === "retry") {
+        suppressStateChanges();
+        console.log(
+          `[sync-watchdog] auto-resume attempt=${decision.nextFailures} targetTime=${(decision.targetTime ?? 0).toFixed(2)} playerState=${decision.liveState}`,
+        );
+      } else if (decision.action === "needs_activation") {
+        setNeedsActivation(true);
+      }
+    }, LISTENER_WATCHDOG_INTERVAL_MS);
+    return () => window.clearInterval(interval);
+  }, [suppressStateChanges]);
+
   const resyncNow = useCallback(() => {
     const player = playerRef.current;
     const currentPlayback = playbackRef.current;
@@ -1104,6 +1151,7 @@ export function YouTubePlayer({
       return;
     }
     setNeedsActivation(false);
+    watchdogFailuresRef.current = 0;
     lastAppliedPlaybackRef.current = null;
 
     if (currentPlayback) {
