@@ -36,6 +36,11 @@ export async function POST(
     accessToken: auth.accessToken,
   });
   if ("error" in result) {
+    console.warn("[api/playlists/items] POST failed", {
+      playlistId: id,
+      status: result.status,
+      error: result.error,
+    });
     return attachRotatedSession(
       NextResponse.json(
         { error: result.error },

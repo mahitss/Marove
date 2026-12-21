@@ -495,6 +495,26 @@ export async function addPlaylistItem(
     // Fall back to 0 if position lookup had a transient error.
   }
 
+  const payload: Record<string, unknown> =
+    checked.sourceType === "direct"
+      ? {
+          playlist_id: playlistId,
+          user_id: userId,
+          source_type: "direct",
+          video_id: null,
+          media_url: checked.mediaUrl,
+          title: checked.title,
+          position: nextPosition,
+        }
+      : {
+          playlist_id: playlistId,
+          user_id: userId,
+          source_type: "youtube",
+          video_id: checked.videoId,
+          title: checked.title,
+          position: nextPosition,
+        };
+
   let response: Response;
   try {
     response = await fetchFn(`${base}/rest/v1/playlist_items`, {
@@ -503,29 +523,71 @@ export async function addPlaylistItem(
         "Content-Type": "application/json",
         Prefer: "return=representation",
       }),
-      body: JSON.stringify({
-        playlist_id: playlistId,
-        user_id: userId,
-        source_type: checked.sourceType,
-        ...(checked.sourceType === "direct"
-          ? { video_id: null, media_url: checked.mediaUrl }
-          : { video_id: checked.videoId, media_url: null }),
-        title: checked.title,
-        position: nextPosition,
-      }),
+      body: JSON.stringify(payload),
       cache: "no-store",
     });
   } catch {
     return { error: "playlist_item_create_failed", status: 502 };
   }
   if (!response.ok) {
-    return {
-      error: await readSupabaseErrorMessage(
-        response,
-        "playlist_item_create_failed",
-      ),
-      status: response.status >= 500 ? 502 : response.status,
-    };
+    const message = await readSupabaseErrorMessage(
+      response,
+      "playlist_item_create_failed",
+    );
+    console.warn("[playlists] addPlaylistItem failed", {
+      status: response.status,
+      playlistId,
+      sourceType: checked.sourceType,
+      error: message,
+    });
+    // Backward-compatible retry if the live DB has not yet applied
+    // 20261221000200_direct_media.sql (missing source_type/media_url columns).
+    if (
+      checked.sourceType === "youtube" &&
+      response.status === 400 &&
+      /source_type|media_url/i.test(message)
+    ) {
+      const legacyPayload = {
+        playlist_id: playlistId,
+        user_id: userId,
+        video_id: checked.videoId,
+        title: checked.title,
+        position: nextPosition,
+      };
+      try {
+        response = await fetchFn(`${base}/rest/v1/playlist_items`, {
+          method: "POST",
+          headers: restHeaders(options, {
+            "Content-Type": "application/json",
+            Prefer: "return=representation",
+          }),
+          body: JSON.stringify(legacyPayload),
+          cache: "no-store",
+        });
+      } catch {
+        return { error: message, status: 400 };
+      }
+      if (!response.ok) {
+        const retryMessage = await readSupabaseErrorMessage(
+          response,
+          "playlist_item_create_failed",
+        );
+        console.warn("[playlists] addPlaylistItem legacy retry failed", {
+          status: response.status,
+          playlistId,
+          error: retryMessage,
+        });
+        return {
+          error: retryMessage,
+          status: response.status >= 500 ? 502 : response.status,
+        };
+      }
+    } else {
+      return {
+        error: message,
+        status: response.status >= 500 ? 502 : response.status,
+      };
+    }
   }
   const rows = (await response.json()) as unknown;
   const first =
