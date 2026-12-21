@@ -133,6 +133,8 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let ticketRequestId = 0;
 
+    let lastAppliedRev = 0;
+    let lastTrackKey = "";
     // Clear any prior room's state when switching rooms.
     Promise.resolve().then(() => {
       if (!disposed) {
@@ -210,6 +212,8 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
           }));
         },
         onSession: (clientId) => {
+          lastAppliedRev = 0;
+          lastTrackKey = "";
           setSnapshot((previous) => ({
             ...previous,
             sessionId: clientId,
@@ -247,17 +251,52 @@ export function useSyncRoom(roomId: string | null): SyncRoomController {
         },
         onRoomState: (message: RoomStateMessage) => {
           const localTs = Date.now();
+          const trackKey =
+            message.playback.sourceType === "direct"
+              ? `direct:${message.playback.url ?? ""}`
+              : `yt:${message.playback.videoId ?? ""}`;
+          const isStalePlayback =
+            lastAppliedRev > 0 &&
+            trackKey === lastTrackKey &&
+            message.revision <= lastAppliedRev;
           console.log(
-            `[sync-ws] recv room:state action=${message.playback.action} rev=${message.revision} pos=${message.playback.position.toFixed(2)} deltaMs=${localTs - message.serverTs}`,
+            `[sync-ws] recv room:state action=${message.playback.action} rev=${message.revision} pos=${message.playback.position.toFixed(2)} deltaMs=${localTs - message.serverTs}${isStalePlayback ? " (deduped)" : ""}`,
           );
+          if (!isStalePlayback) {
+            lastAppliedRev = message.revision;
+            lastTrackKey = trackKey;
+          }
           setSnapshot((previous) => ({
             ...previous,
             roomState: message,
-            playback: message.playback,
+            playback: isStalePlayback ? previous.playback : message.playback,
           }));
         },
         onPlaybackSync: (message: PlaybackSyncMessage) => {
           const localTs = Date.now();
+          const trackKey =
+            message.sourceType === "direct"
+              ? `direct:${message.url ?? ""}`
+              : message.videoId
+                ? `yt:${message.videoId}`
+                : lastTrackKey;
+          const isStaleRev =
+            lastAppliedRev > 0 &&
+            trackKey === lastTrackKey &&
+            message.revision < lastAppliedRev;
+          const isDuplicateZeroOverwrite =
+            lastAppliedRev > 0 &&
+            trackKey === lastTrackKey &&
+            message.revision === lastAppliedRev &&
+            message.position === 0;
+          if (isStaleRev || isDuplicateZeroOverwrite) {
+            console.log(
+              `[sync-ws] ignored stale ${message.action} rev=${message.revision} pos=${message.position.toFixed(2)} (lastRev=${lastAppliedRev})`,
+            );
+            return;
+          }
+          lastAppliedRev = Math.max(lastAppliedRev, message.revision);
+          lastTrackKey = trackKey;
           console.log(
             `[sync-ws] recv ${message.action} rev=${message.revision} pos=${message.position.toFixed(2)} deltaMs=${localTs - message.serverTs}`,
           );

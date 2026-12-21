@@ -1158,6 +1158,7 @@ func (h *Hub) handleQueueSkip(c *client, msg inMessage) {
 	room.queueRevision++
 
 	if advanced {
+		room.revision++
 		h.broadcastLocked(room, PlaybackSyncMessage{
 			Type:            TypePlaybackSync,
 			RoomID:          room.id,

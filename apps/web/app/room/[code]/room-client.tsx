@@ -579,7 +579,9 @@ export function RoomClient({ code }: { code: string }) {
       return;
     }
     setSeekError(null);
-    const position = Math.max(0, playerRef.current?.getCurrentTime() ?? 0);
+    const livePos = playerRef.current?.getCurrentTime() ?? 0;
+    const knownPos = playback?.position ?? 0;
+    const position = Math.max(0, livePos > 0 ? livePos : knownPos);
     sendControl("play", position);
   }
 
