@@ -328,6 +328,15 @@ export function YouTubePlayer({
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [needsActivation, setNeedsActivation] = useState(false);
+  // Listeners start muted until their first tap so browsers allow autoplay
+  // immediately in sync. Hosts always stay unmuted by default.
+  const [hasUserUnmuted, setHasUserUnmuted] = useState(isHost);
+  const hasUserUnmutedRef = useRef(isHost);
+  useEffect(() => {
+    if (isHost) {
+      hasUserUnmutedRef.current = true;
+    }
+  }, [isHost]);
 
   const normalizedVideoId =
     videoId && isValidYouTubeVideoId(videoId) ? videoId : null;
@@ -523,6 +532,18 @@ export function YouTubePlayer({
         console.log(
           `[sync-ws] applied ${nextPlayback.action} isPlaying=${nextPlayback.action === "play"} targetTime=${targetTime.toFixed(2)} playerState=${currentState} deltaMs=${Math.round(serverNow - nextPlayback.startAtServerTs)}`,
         );
+        // Ensure Listeners start muted for guaranteed autoplay before first gesture.
+        if (
+          nextPlayback.action === "play" &&
+          !isHostRef.current &&
+          !hasUserUnmutedRef.current
+        ) {
+          try {
+            activePlayer.mute();
+          } catch {
+            // Ignore transient player errors.
+          }
+        }
         suppressStateChanges();
         executeRemotePlayback({
           player: activePlayer,
@@ -648,7 +669,7 @@ export function YouTubePlayer({
       return;
     }
     const vol = volumeLevel;
-    const mut = isMuted;
+    const mut = !isHost && !hasUserUnmuted ? true : isMuted;
     if (lastAppliedVolumeRef.current !== vol) {
       lastAppliedVolumeRef.current = vol;
       try {
@@ -674,8 +695,10 @@ export function YouTubePlayer({
       }
     }
     // Persist per-user audio state (never broadcast over WebSocket).
-    setStoredAudio({ volume: vol, muted: mut });
-  }, [volumeLevel, isMuted]);
+    if (isHost || hasUserUnmuted) {
+      setStoredAudio({ volume: vol, muted: mut });
+    }
+  }, [volumeLevel, isMuted, isHost, hasUserUnmuted]);
 
   useEffect(() => {
     const nextPlayback: PlaybackState | null =
@@ -774,7 +797,7 @@ export function YouTubePlayer({
               } catch {
                 // Ignore transient player errors; the effect retries.
               }
-              if (isMutedRef.current) {
+              if (isMutedRef.current || (!isHostRef.current && !hasUserUnmutedRef.current)) {
                 try {
                   player.mute();
                 } catch {
@@ -1151,6 +1174,9 @@ export function YouTubePlayer({
       return;
     }
     setNeedsActivation(false);
+    hasUserUnmutedRef.current = true;
+    setHasUserUnmuted(true);
+    lastAppliedMutedRef.current = false;
     watchdogFailuresRef.current = 0;
     lastAppliedPlaybackRef.current = null;
 
@@ -1260,6 +1286,23 @@ export function YouTubePlayer({
             {apiError ?? "The YouTube player could not be loaded."}
           </div>
         )}
+
+        {/* Floating muted-autoplay unmute pill for Listeners prior to first interaction */}
+        {!isHost &&
+          !hasUserUnmuted &&
+          normalizedVideoId &&
+          viewState === "ready" &&
+          !needsActivation && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
+              <button
+                type="button"
+                onClick={resumePlayback}
+                className="pointer-events-auto inline-flex h-10 items-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-neutral-950 shadow-lg transition-colors hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
+                Tap to unmute
+              </button>
+            </div>
+          )}
 
         {needsActivation && normalizedVideoId && viewState === "ready" && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-neutral-950/80 px-6 text-center backdrop-blur-xs">

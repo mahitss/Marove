@@ -66,6 +66,8 @@ export function DirectMediaPlayer({
   const onEndedRef = useRef(onEnded);
   const onHostPlaybackChangeRef = useRef(onHostPlaybackChange);
   const [needsActivation, setNeedsActivation] = useState(false);
+  const [hasUserUnmuted, setHasUserUnmuted] = useState(isHost);
+  const hasUserUnmutedRef = useRef(isHost);
   const [mediaError, setMediaError] = useState<string | null>(null);
 
   const storedAudio = getStoredAudio();
@@ -78,6 +80,9 @@ export function DirectMediaPlayer({
     playbackRef.current = playback;
     clockOffsetRef.current = clockOffsetMs;
     isHostRef.current = isHost;
+    if (isHost) {
+      hasUserUnmutedRef.current = true;
+    }
     onEndedRef.current = onEnded;
     onHostPlaybackChangeRef.current = onHostPlaybackChange;
   }, [playback, clockOffsetMs, isHost, onEnded, onHostPlaybackChange]);
@@ -107,6 +112,9 @@ export function DirectMediaPlayer({
         }
       }
       if (isPlaying) {
+        if (!isHostRef.current && !hasUserUnmutedRef.current) {
+          el.muted = true;
+        }
         el.play()
           .then(() => {
             watchdogFailuresRef.current = 0;
@@ -131,9 +139,11 @@ export function DirectMediaPlayer({
       return;
     }
     el.volume = clampVolume(volumeLevel) / 100;
-    el.muted = isMuted;
-    setStoredAudio({ volume: volumeLevel, muted: isMuted });
-  }, [volumeLevel, isMuted]);
+    el.muted = !isHost && !hasUserUnmuted ? true : isMuted;
+    if (isHost || hasUserUnmuted) {
+      setStoredAudio({ volume: volumeLevel, muted: isMuted });
+    }
+  }, [volumeLevel, isMuted, isHost, hasUserUnmuted]);
 
   // Apply authoritative playback state on changes.
   useEffect(() => {
@@ -201,6 +211,8 @@ export function DirectMediaPlayer({
       return;
     }
     setNeedsActivation(false);
+    hasUserUnmutedRef.current = true;
+    setHasUserUnmuted(true);
     watchdogFailuresRef.current = 0;
     el.muted = false;
     el.volume = 1;
@@ -314,6 +326,18 @@ export function DirectMediaPlayer({
               onError={handleError}
               className="w-full"
             />
+          </div>
+        )}
+
+        {!isHost && !hasUserUnmuted && !needsActivation && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
+            <button
+              type="button"
+              onClick={resumePlayback}
+              className="pointer-events-auto inline-flex h-10 items-center gap-2 rounded-full bg-white px-5 text-sm font-semibold text-neutral-950 shadow-lg transition-colors hover:bg-neutral-200"
+            >
+              Tap to unmute
+            </button>
           </div>
         )}
 
